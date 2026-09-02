@@ -89,16 +89,27 @@ export default function Home() {
   const [origin, setOrigin] = useState<{ lat: number; lng: number } | null>(null);
   const [picked, setPicked] = useState<CatalogCourse[]>([]);
 
+  // Server-side course lookup, debounced. Previously this pulled the entire
+  // public catalog on mount and filtered in the browser, which does not scale
+  // past a couple of states.
   useEffect(() => {
+    const term = filter.trim();
     let live = true;
-    fetch('/api/courses')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => live && d?.courses && setCatalog(d.courses))
-      .catch(() => {});
+    const t = setTimeout(() => {
+      if (term.length < 2) {
+        setCatalog([]);
+        return;
+      }
+      fetch(`/api/courses?q=${encodeURIComponent(term)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => live && d?.courses && setCatalog(d.courses))
+        .catch(() => {});
+    }, 180);
     return () => {
       live = false;
+      clearTimeout(t);
     };
-  }, []);
+  }, [filter]);
 
   const runSearch = useCallback(async () => {
     setError(null);
@@ -166,6 +177,17 @@ export default function Home() {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
+      // Batch per network chunk instead of per NDJSON line. A wide search streams
+      // up to 300 results; appending one at a time meant 300 renders, each
+      // copying the whole array.
+      let pending: CourseResult[] = [];
+      const flush = () => {
+        if (!pending.length) return;
+        const batch = pending;
+        pending = [];
+        setReceived((n) => n + batch.length);
+        setResults((prev) => [...prev, ...batch]);
+      };
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -176,12 +198,19 @@ export default function Home() {
           if (!line.trim()) continue;
           const msg = JSON.parse(line);
           if (msg.type === 'meta') setMeta({ total: msg.total });
-          else if (msg.type === 'course') {
-            setReceived((n) => n + 1);
-            setResults((prev) => [...prev, msg.result]);
+          else if (msg.type === 'course') pending.push(msg.result);
+          else if (msg.type === 'drive') {
+            // Drive times arrive after the cards so the cards can render first.
+            flush();
+            const drive = msg.drive as Record<string, number>;
+            setResults((prev) =>
+              prev.map((r) => (drive[r.course.id] != null ? { ...r, driveMinutes: drive[r.course.id] } : r))
+            );
           }
         }
+        flush();
       }
+      flush();
       setPhase('done');
     } catch (e) {
       if ((e as Error).name !== 'AbortError') {
@@ -243,16 +272,13 @@ export default function Home() {
   // Whole-catalog matches not already in results / not already picked.
   const shownIds = useMemo(() => new Set(results.map((r) => r.course.id)), [results]);
   const pickedIds = useMemo(() => new Set(picked.map((c) => c.id)), [picked]);
-  const catalogMatches = q
-    ? catalog
-        .filter(
-          (c) =>
-            !shownIds.has(c.id) &&
-            !pickedIds.has(c.id) &&
-            (c.name.toLowerCase().includes(q) || c.town.toLowerCase().includes(q))
-        )
-        .slice(0, 8)
-    : [];
+  // `catalog` already holds server-matched courses for the current query, so
+  // this only drops ones already on screen. Memoized because it reruns on every
+  // render otherwise — including all 300 renders of a streaming search.
+  const catalogMatches = useMemo(
+    () => catalog.filter((c) => !shownIds.has(c.id) && !pickedIds.has(c.id)).slice(0, 8),
+    [catalog, shownIds, pickedIds]
+  );
 
   const pickCourse = useCallback((c: CatalogCourse) => {
     setPicked((prev) => (prev.some((p) => p.id === c.id) ? prev : [c, ...prev]));
@@ -400,23 +426,23 @@ export default function Home() {
         </aside>
 
         <main className="results">
-          {catalog.length > 0 && (
-            <div className="resultsearch">
-              <span className="rs-icon" aria-hidden>⌕</span>
-              <input
-                className="control"
-                type="search"
-                placeholder={
-                  phase === 'idle'
-                    ? 'Search any course by name or town…'
-                    : `Filter ${results.length} results, or find any course…`
-                }
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                aria-label="Search courses"
-              />
-            </div>
-          )}
+          {/* Always rendered. `catalog` is now a server-side result set that is
+              empty until the user types, so gating on it would hide the box. */}
+          <div className="resultsearch">
+            <span className="rs-icon" aria-hidden>⌕</span>
+            <input
+              className="control"
+              type="search"
+              placeholder={
+                phase === 'idle'
+                  ? 'Search any course by name or town…'
+                  : `Filter ${results.length} results, or find any course…`
+              }
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              aria-label="Search courses"
+            />
+          </div>
 
           {catalogMatches.length > 0 && (
             <div className="catsuggest">

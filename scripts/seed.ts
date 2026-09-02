@@ -10,7 +10,7 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { getDb, upsertCourse } from '../lib/db';
+import { getDb, upsertCourse, reindexGeo } from '../lib/db';
 import { computeScore } from '../lib/score';
 import { sameCourse } from '../lib/dedupe';
 import { loadExclusions } from './states';
@@ -138,9 +138,15 @@ for (const file of files) {
 // Second-pass dedupe: collapse records that are the same physical course under
 // different names/providers. Group by town (dups are effectively always in the
 // same town) and greedily merge, keeping the higher-priority (live) record.
+// Keyed by STATE + town, not town alone: town names repeat across state lines
+// (Springfield, Plymouth, Richmond, Kansas City…), and most records carry no
+// address, so sameCourse falls through to its name-token path where only a
+// 3-mile guard stands between two unrelated same-named courses. Grouping
+// nationally by bare town name would merge them. Mirrors the state-scoped keys
+// already used in build_directory_seed.ts and audit_coverage.ts.
 const byTown = new Map<string, SeedCourse[]>();
 for (const rec of chosen.values()) {
-  const t = (rec.town ?? '').toLowerCase().trim();
+  const t = `${(rec.state ?? '').toUpperCase()}|${(rec.town ?? '').toLowerCase().trim()}`;
   (byTown.get(t) ?? byTown.set(t, []).get(t)!).push(rec);
 }
 const deduped: SeedCourse[] = [];
@@ -168,8 +174,11 @@ for (const group of byTown.values()) {
   deduped.push(...kept);
 }
 
+// One transaction for the whole load: better-sqlite3 autocommits each statement
+// otherwise, which in journal_mode=DELETE is an fsync per course.
 let count = 0;
-for (const rec of deduped) {
+const writeAll = getDb().transaction((records: SeedCourse[]) => {
+for (const rec of records) {
   const ov = applyOverride(rec);
   if (ov) {
     enriched++;
@@ -189,6 +198,9 @@ for (const rec of deduped) {
   upsertCourse({ ...rec, score });
   count++;
 }
+});
+writeAll(deduped);
+reindexGeo(getDb());
 
 console.log(
   `Seeded ${count} courses (${enriched} rating-enriched, ${excludedCount} excluded as private/junk/dup, ` +

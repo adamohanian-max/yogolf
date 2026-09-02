@@ -97,13 +97,19 @@ export async function GET(req: NextRequest) {
       }
 
       // Live tee-time courses resolve concurrently, emitted in completion order.
+      // Deliberately NOT awaiting the OSRM batch here: doing so held every live
+      // card until drive times returned (up to 8s), which defeated streaming for
+      // exactly the results users are waiting on. Drive times follow as a patch.
       await Promise.all(
         liveEntries.map(async (entry) => {
-          const [result, driveMap] = await Promise.all([resolveCourse(entry, criteria), driveMapP]);
-          result.driveMinutes = driveMap.get(entry.course.id) ?? null;
-          write({ type: 'course', result });
+          write({ type: 'course', result: await resolveCourse(entry, criteria) });
         })
       );
+
+      const driveMap = await driveMapP;
+      if (driveMap.size) {
+        write({ type: 'drive', drive: Object.fromEntries(driveMap) });
+      }
       write({ type: 'done' });
       controller.close();
     },

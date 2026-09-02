@@ -52,6 +52,38 @@ export function ensureSchema(d: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_courses_state ON courses(state);
     CREATE INDEX IF NOT EXISTS idx_courses_latlng ON courses(lat, lng);
   `);
+  // A B-tree can only range-scan its leading column, so idx_courses_latlng
+  // narrows by latitude and then filters longitude row by row — a coast-to-coast
+  // band scan. Measured on the 1,118-row catalog: a 40-mile Chicago search read
+  // 259 rows to return 14. An R*Tree indexes both dimensions at once.
+  //
+  // Every course is a point, so min and max are the same value. R*Tree stores
+  // 32-bit floats and rounds the bounding box outward, which can admit a false
+  // positive but never drops a real hit; callers apply an exact haversine filter
+  // afterwards anyway (see lib/search.ts coursesForCriteria).
+  try {
+    d.exec('CREATE VIRTUAL TABLE IF NOT EXISTS courses_geo USING rtree(id, minLat, maxLat, minLng, maxLng);');
+  } catch {
+    // Build without SQLITE_ENABLE_RTREE — coursesInBox falls back to the B-tree.
+  }
+}
+
+/** Rebuild the R*Tree from the courses table. Called after a bulk load. */
+export function reindexGeo(d: Database.Database) {
+  if (!hasGeoIndex(d)) return;
+  d.exec('DELETE FROM courses_geo');
+  d.exec('INSERT INTO courses_geo(id, minLat, maxLat, minLng, maxLng) SELECT rowid, lat, lat, lng, lng FROM courses');
+}
+
+let geoIndex: boolean | null = null;
+function hasGeoIndex(d: Database.Database): boolean {
+  if (geoIndex === null) {
+    const row = d
+      .prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'courses_geo'")
+      .get() as { n: number };
+    geoIndex = row.n > 0;
+  }
+  return geoIndex;
 }
 
 interface CourseRow extends Omit<Course, 'provider_config' | 'other_ratings'> {
@@ -68,11 +100,20 @@ function rowToCourse(row: CourseRow): Course {
 }
 
 export function coursesInBox(minLat: number, maxLat: number, minLng: number, maxLng: number, publicOnly = true): Course[] {
-  const rows = getDb()
-    .prepare(
-      `SELECT * FROM courses WHERE lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?${publicOnly ? ' AND is_public = 1' : ''}`
-    )
-    .all(minLat, maxLat, minLng, maxLng) as CourseRow[];
+  const d = getDb();
+  const pub = publicOnly ? ' AND c.is_public = 1' : '';
+  const rows = hasGeoIndex(d)
+    ? (d
+        .prepare(
+          `SELECT c.* FROM courses_geo g JOIN courses c ON c.rowid = g.id
+            WHERE g.minLat >= ? AND g.maxLat <= ? AND g.minLng >= ? AND g.maxLng <= ?${pub}`
+        )
+        .all(minLat, maxLat, minLng, maxLng) as CourseRow[])
+    : (d
+        .prepare(
+          `SELECT c.* FROM courses c WHERE c.lat BETWEEN ? AND ? AND c.lng BETWEEN ? AND ?${pub}`
+        )
+        .all(minLat, maxLat, minLng, maxLng) as CourseRow[]);
   return rows.map(rowToCourse);
 }
 
@@ -95,14 +136,27 @@ export interface CatalogCourse {
   website: string | null;
 }
 
-/** Lightweight list of every public course, for whole-catalog name search. */
-export function catalogCourses(): CatalogCourse[] {
+const CATALOG_COLS = `id, name, town, state, lat, lng, google_rating, google_reviews, score, booking_url, website`;
+
+/**
+ * Name/town search over the catalog, for the "pick a course" box.
+ *
+ * Runs in SQL rather than shipping the whole catalog to the browser: the full
+ * list is ~290 bytes/course, so it grows without bound as states are added
+ * (~4.4MB at 15k courses, re-serialized per visitor since the route is
+ * force-dynamic). Ordered by score so the better-known course wins ties.
+ */
+export function searchCatalog(q: string, limit = 20): CatalogCourse[] {
+  const term = q.trim().toLowerCase();
+  if (term.length < 2) return [];
+  const like = `%${term.replace(/[%_\\]/g, (m) => '\\' + m)}%`;
   return getDb()
     .prepare(
-      `SELECT id, name, town, state, lat, lng, google_rating, google_reviews, score, booking_url, website
-       FROM courses WHERE is_public = 1 ORDER BY name`
+      `SELECT ${CATALOG_COLS} FROM courses
+        WHERE is_public = 1 AND (lower(name) LIKE ? ESCAPE '\\' OR lower(town) LIKE ? ESCAPE '\\')
+        ORDER BY score DESC, name LIMIT ?`
     )
-    .all() as CatalogCourse[];
+    .all(like, like, limit) as CatalogCourse[];
 }
 
 export function allCourses(): Course[] {

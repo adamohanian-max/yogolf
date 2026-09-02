@@ -9,10 +9,52 @@ const ADAPTER_TIMEOUT_MS = 9000;
 const CACHE_TTL_MS = 120_000;
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  // The timer must be cleared when the adapter wins the race. Left pending it
+  // keeps the event loop alive for the full timeout — with a 60-course × 7-date
+  // fan-out that is ~420 stray timers per search.
+  let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
     p,
-    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('adapter timeout')), ms)),
-  ]);
+    new Promise<never>((_, rej) => {
+      timer = setTimeout(() => rej(new Error('adapter timeout')), ms);
+    }),
+  ]).finally(() => clearTimeout(timer)) as Promise<T>;
+}
+
+/**
+ * Cap concurrent provider requests, globally and per provider.
+ *
+ * The fan-out is 60 courses × up to 7 dates fired in one tick. The catalog is
+ * heavily skewed toward a handful of platforms (chronogolf alone is ~73% of
+ * courses today), so without a per-provider cap a single dense-metro search
+ * aims ~300 simultaneous requests at one origin — which is how you get rate
+ * limited or blocked outright.
+ */
+const MAX_INFLIGHT = 24;
+const MAX_INFLIGHT_PER_PROVIDER = 6;
+
+class Semaphore {
+  private active = 0;
+  private queue: (() => void)[] = [];
+  constructor(private readonly limit: number) {}
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.limit) await new Promise<void>((r) => this.queue.push(r));
+    this.active++;
+    try {
+      return await fn();
+    } finally {
+      this.active--;
+      this.queue.shift()?.();
+    }
+  }
+}
+
+const globalGate = new Semaphore(MAX_INFLIGHT);
+const providerGates = new Map<string, Semaphore>();
+function providerGate(provider: string): Semaphore {
+  let g = providerGates.get(provider);
+  if (!g) providerGates.set(provider, (g = new Semaphore(MAX_INFLIGHT_PER_PROVIDER)));
+  return g;
 }
 
 async function fetchCourseDate(
@@ -25,9 +67,10 @@ async function fetchCourseDate(
   const hit = cacheGet<AdapterResult>(key);
   if (hit !== undefined) return hit;
   const adapter = getAdapter(course.provider);
-  const result = await withTimeout(
-    adapter.fetchTeeTimes(course, { date, players, holes }),
-    ADAPTER_TIMEOUT_MS
+  const result = await globalGate.run(() =>
+    providerGate(course.provider).run(() =>
+      withTimeout(adapter.fetchTeeTimes(course, { date, players, holes }), ADAPTER_TIMEOUT_MS)
+    )
   );
   cacheSet(key, result, CACHE_TTL_MS);
   return result;
