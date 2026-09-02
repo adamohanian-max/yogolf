@@ -20,10 +20,15 @@
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
+import { getState, loadExclusions } from './states';
 
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
+const STATE = ((): string => {
+  const i = process.argv.indexOf('--state');
+  return (i >= 0 ? process.argv[i + 1] : 'MA').toUpperCase();
+})();
 const root = process.cwd();
 const seedDir = path.join(root, 'data', 'seed');
 
@@ -63,7 +68,7 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>): Prom
 function shippedKeys(): Set<string> {
   const db = new Database(path.join(root, 'data', 'courses.db'), { readonly: true });
   try {
-    const rows = db.prepare("SELECT name FROM courses WHERE state='MA'").all() as { name: string }[];
+    const rows = db.prepare('SELECT name FROM courses WHERE state = ?').all(STATE) as { name: string }[];
     return new Set(rows.map((r) => slug(r.name)));
   } finally {
     db.close();
@@ -71,30 +76,44 @@ function shippedKeys(): Set<string> {
 }
 
 function excusedKeys(): Set<string> {
-  const cfg = JSON.parse(fs.readFileSync(path.join(seedDir, '_exclude_ma.json'), 'utf8')) as {
-    privateClubs?: string[];
-    closed?: ({ name: string } | string)[];
-    knownGap?: ({ name: string } | string)[];
-  };
+  // Merged across every _exclude_*.json rather than reading the MA file alone,
+  // so a per-state exclusion file counts here too.
+  const cfg = loadExclusions(seedDir);
   const out = new Set<string>();
-  for (const n of cfg.privateClubs ?? []) out.add(slug(n));
+  for (const n of cfg.privateClubs) out.add(slug(n));
   for (const key of ['closed', 'knownGap'] as const)
-    for (const e of cfg[key] ?? []) out.add(slug(typeof e === 'string' ? e : e.name));
+    for (const e of cfg[key]) out.add(slug(typeof e === 'string' ? e : e.name));
   return out;
 }
 
-function maTowns(): string[] {
-  return fs
-    .readFileSync(path.join(root, 'data', 'ma_towns.tsv'), 'utf8')
-    .split('\n')
-    .map((l) => l.split('\t')[0]?.trim())
-    .filter(Boolean);
+/**
+ * Towns to crawl. golflink has no master town index, and only MA ships a
+ * town-centroid file, so for every other state take the distinct towns from
+ * that state's own roster — which is exactly the area we need cross-checked.
+ */
+function crawlTowns(): string[] {
+  const state = getState(STATE);
+  if (state.townsFile) {
+    return fs
+      .readFileSync(path.join(root, state.townsFile), 'utf8')
+      .split('\n')
+      .map((l) => l.split('\t')[0]?.trim())
+      .filter(Boolean);
+  }
+  const roster = path.join(seedDir, state.rosterFile);
+  if (!fs.existsSync(roster)) throw new Error(`no ${state.rosterFile} — build the roster first`);
+  const towns = new Set<string>();
+  for (const line of fs.readFileSync(roster, 'utf8').split('\n').slice(1)) {
+    const t = line.split('\t')[1]?.trim();
+    if (t) towns.add(t);
+  }
+  return [...towns];
 }
 
 async function main() {
   const shipped = shippedKeys();
   const excused = excusedKeys();
-  const towns = maTowns();
+  const towns = crawlTowns();
   console.log(`Cross-checking golflink.com across ${towns.length} MA towns (catalog: ${shipped.size} shipped)…`);
 
   // town slug → set of course {name} found on golflink's page for that town.
@@ -103,7 +122,7 @@ async function main() {
 
   await pool(towns, 10, async (town) => {
     const ts = townSlug(town);
-    const html = await fetchText(`https://www.golflink.com/golf-courses/ma/${ts}`);
+    const html = await fetchText(`https://www.golflink.com/golf-courses/${STATE.toLowerCase()}/${ts}`);
     if (!html) return;
     // Course-detail anchors on a city page: /golf-courses/ma/{town}/{slug} → name.
     const re = new RegExp(`href="/golf-courses/ma/${ts}/[a-z0-9-]+"[^>]*>([^<]{3,70})</a>`, 'g');
@@ -138,7 +157,7 @@ async function main() {
   for (const c of candidates) console.log(`  - ${c.name} (${c.town})`);
   console.log(
     '\nFor each: if it is a public course with online booking, add it to a provider seed; ' +
-      'otherwise excuse it in _exclude_ma.json (privateClubs/closed/knownGap) with a reason.'
+      'otherwise excuse it in an _exclude_*.json (privateClubs/closed/knownGap) with a reason.'
   );
 }
 

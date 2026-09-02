@@ -1,9 +1,10 @@
 /**
- * Generic seed builder: reads data/seed/_<provider>_ma.json ({courses:[{match,...cfg}]})
- * and writes <provider>_ma.json, reusing the matching existing record's
- * id/coords/ratings and setting provider + provider_config.
+ * Generic seed builder: reads data/seed/_<provider>_<st>.json
+ * ({courses:[{match,...cfg}]}) and writes <provider>_<st>.json, reusing the
+ * matching existing record's id/coords/ratings and setting provider +
+ * provider_config.
  *
- *   npx tsx scripts/build_provider_seed.ts <provider> <bookingUrlTemplate>
+ *   npx tsx scripts/build_provider_seed.ts <provider> <bookingUrlTemplate> [STATE=MA]
  *   bookingUrlTemplate uses {field} placeholders from the cfg entry.
  */
 import fs from 'fs';
@@ -11,6 +12,7 @@ import path from 'path';
 
 const provider = process.argv[2];
 const urlTemplate = process.argv[3];
+const stateCode = (process.argv[4] ?? 'MA').toLowerCase();
 const seedDir = path.join(process.cwd(), 'data', 'seed');
 
 function slug(s: string): string {
@@ -20,9 +22,9 @@ function slug(s: string): string {
 type Rec = Record<string, unknown> & { id: string; name: string };
 const byslug = new Map<string, Rec>();
 // Index other seed files first, then this provider's own previous output LAST
-// as a fallback base — so courses that now live only in <provider>_ma.json
+// as a fallback base — so courses that now live only in <provider>_<st>.json
 // (migrated in from another platform) keep their coords/ratings on rebuild.
-const ownFile = `${provider}_ma.json`;
+const ownFile = `${provider}_${stateCode}.json`;
 const files = fs.readdirSync(seedDir).filter((f) => f.endsWith('.json') && !f.startsWith('ratings_') && !f.startsWith('_'));
 for (const f of [...files.filter((f) => f !== ownFile), ...files.filter((f) => f === ownFile)]) {
   for (const r of JSON.parse(fs.readFileSync(path.join(seedDir, f), 'utf8')) as Rec[]) {
@@ -30,7 +32,7 @@ for (const f of [...files.filter((f) => f !== ownFile), ...files.filter((f) => f
   }
 }
 
-const cfg = JSON.parse(fs.readFileSync(path.join(seedDir, `_${provider}_ma.json`), 'utf8')) as { courses: Record<string, unknown>[] };
+const cfg = JSON.parse(fs.readFileSync(path.join(seedDir, `_${provider}_${stateCode}.json`), 'utf8')) as { courses: Record<string, unknown>[] };
 const out: Rec[] = [];
 for (const c of cfg.courses) {
   const base = byslug.get(slug(String(c.match)));
@@ -41,5 +43,5 @@ for (const c of cfg.courses) {
   for (const [k, v] of Object.entries(c)) url = url.replaceAll(`{${k}}`, String(v));
   out.push({ ...base, provider, provider_config: pc, booking_url: url, notes: `${provider} ${JSON.stringify(pc)}` });
 }
-fs.writeFileSync(path.join(seedDir, `${provider}_ma.json`), JSON.stringify(out, null, 2));
-console.log(`Wrote ${out.length} ${provider} courses → ${provider}_ma.json`);
+fs.writeFileSync(path.join(seedDir, `${provider}_${stateCode}.json`), JSON.stringify(out, null, 2));
+console.log(`Wrote ${out.length} ${provider} courses → ${provider}_${stateCode}.json`);

@@ -1,5 +1,5 @@
 /**
- * Build data/seed/cps_ma.json from a curated list of discovered CPS courses,
+ * Build data/seed/cps_<st>.json from a curated list of discovered CPS courses,
  * reusing the id/coords/ratings of the matching existing seed record so the
  * course upgrades from a fallback link to a live `cps` provider (same id ⇒
  * seed.ts keeps this one, loaded before directory_/foreup_ files alphabetically).
@@ -10,6 +10,9 @@ import fs from 'fs';
 import path from 'path';
 
 const seedDir = path.join(process.cwd(), 'data', 'seed');
+const STATE = (process.argv[2] ?? 'MA').toUpperCase();
+const lc = STATE.toLowerCase();
+const outFile = `cps_${lc}.json`;
 
 // host, siteName, courseId (bookable 18-hole id), match name in existing seeds
 const CPS: [string, string, number, string][] = [
@@ -37,7 +40,7 @@ function slug(s: string): string {
 type Rec = Record<string, unknown> & { id: string; name: string };
 const byslug = new Map<string, Rec>();
 for (const f of fs.readdirSync(seedDir)) {
-  if (!f.endsWith('.json') || f.startsWith('ratings_') || f.startsWith('_') || f === 'cps_ma.json') continue;
+  if (!f.endsWith('.json') || f.startsWith('ratings_') || f.startsWith('_') || f === outFile) continue;
   for (const r of JSON.parse(fs.readFileSync(path.join(seedDir, f), 'utf8')) as Rec[]) {
     byslug.set(slug(r.name), r);
   }
@@ -59,5 +62,5 @@ for (const [host, siteName, courseId, matchName] of CPS) {
   });
 }
 
-fs.writeFileSync(path.join(seedDir, 'cps_ma.json'), JSON.stringify(out, null, 2));
-console.log(`Wrote ${out.length} CPS courses → cps_ma.json`);
+fs.writeFileSync(path.join(seedDir, outFile), JSON.stringify(out, null, 2));
+console.log(`Wrote ${out.length} CPS courses → ${outFile}`);

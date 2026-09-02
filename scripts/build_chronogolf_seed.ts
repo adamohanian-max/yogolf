@@ -1,5 +1,5 @@
 /**
- * Build data/seed/chronogolf_ma.json from harvested Chronogolf clubs, reusing
+ * Build data/seed/chronogolf_<st>.json from harvested Chronogolf clubs, reusing
  * the matching existing record's id/ratings and the harvested coordinates.
  *
  *   npx tsx scripts/chronogolf_harvest.ts <slugs...> > chrono.ndjson
@@ -10,6 +10,10 @@ import path from 'path';
 import type { ChronoHarvest } from './chronogolf_harvest';
 
 const seedDir = path.join(process.cwd(), 'data', 'seed');
+// argv[2] is the harvest NDJSON; the state code follows it.
+const STATE = (process.argv[3] ?? 'MA').toUpperCase();
+const lc = STATE.toLowerCase();
+const outFile = `chronogolf_${lc}.json`;
 
 function slug(s: string): string {
   return s
@@ -30,7 +34,7 @@ function idSlug(s: string): string {
 type Rec = Record<string, unknown> & { id: string; name: string };
 const byslug = new Map<string, Rec>();
 for (const f of fs.readdirSync(seedDir)) {
-  if (!f.endsWith('.json') || f.startsWith('ratings_') || f.startsWith('_') || f === 'chronogolf_ma.json') continue;
+  if (!f.endsWith('.json') || f.startsWith('ratings_') || f.startsWith('_') || f === outFile) continue;
   for (const r of JSON.parse(fs.readFileSync(path.join(seedDir, f), 'utf8')) as Rec[]) byslug.set(slug(r.name), r);
 }
 
@@ -41,13 +45,13 @@ for (const line of lines) {
   if (!h || !h.clubId || !h.affiliationTypeId || !h.courses.length) continue;
   const name = decode(h.name);
   const base = byslug.get(slug(name));
-  const id = base?.id ?? `ma-${idSlug(name)}`;
+  const id = base?.id ?? `${lc}-${idSlug(name)}`;
   out.push({
     id,
     name,
     address: base?.address ?? null,
     town: (base?.town as string) ?? h.town,
-    state: 'MA',
+    state: STATE,
     zip: base?.zip ?? null,
     lat: h.lat ?? (base?.lat as number),
     lng: h.lon ?? (base?.lng as number),
@@ -66,5 +70,5 @@ for (const line of lines) {
   });
 }
 
-fs.writeFileSync(path.join(seedDir, 'chronogolf_ma.json'), JSON.stringify(out, null, 2));
-console.log(`Wrote ${out.length} Chronogolf courses → chronogolf_ma.json`);
+fs.writeFileSync(path.join(seedDir, outFile), JSON.stringify(out, null, 2));
+console.log(`Wrote ${out.length} Chronogolf courses → ${outFile}`);

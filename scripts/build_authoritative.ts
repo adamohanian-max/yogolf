@@ -53,7 +53,11 @@ const knownTowns = new Set(
 // The directory sites' TLS chains don't validate in Node; the data is public.
 const agent = new https.Agent({ rejectUnauthorized: false });
 
-const REQUEST_TIMEOUT_MS = 30_000;
+// Generous on purpose. These sites are slow under load — illinoisgolf.com's map
+// page (650 markers) measured 31.8s — so a tight timeout throws away the very
+// request that carries every course's canonical ref. This is a backstop against
+// a socket that never returns, not a latency budget.
+const REQUEST_TIMEOUT_MS = 90_000;
 
 function fetchText(url: string): Promise<string> {
   return new Promise((resolve, reject) => {
