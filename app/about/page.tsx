@@ -24,7 +24,9 @@ export default function AboutPage() {
           we don&apos;t take payments or hold your booking.
         </p>
         <p>
-          Phase one covers Massachusetts. We&apos;re expanding coverage over time.
+          Coverage is complete for Massachusetts and New Hampshire — every public,
+          semi-private, municipal and resort course in both states is listed. We&apos;re
+          expanding coverage over time.
         </p>
         <p>
           Questions or want your course listed or featured? <a href="/contact">Contact us</a>.

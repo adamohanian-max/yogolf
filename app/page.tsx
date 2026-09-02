@@ -527,7 +527,7 @@ export default function Home() {
                   <p>
                     <strong>No courses in range yet.</strong>
                   </p>
-                  <p>Widen the radius — YoGolf currently covers Massachusetts.</p>
+                  <p>Widen the radius — YoGolf covers Massachusetts and New Hampshire in full.</p>
                 </div>
               )}
 

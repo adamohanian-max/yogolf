@@ -42,12 +42,19 @@ function slugVariants(name: string): string[] {
 
 async function main() {
   let names: string[];
-  const argv = process.argv.slice(2);
+  const raw = process.argv.slice(2);
+  const si = raw.indexOf('--state');
+  const state = (si >= 0 ? raw[si + 1] : 'MA').toUpperCase();
+  const argv = si >= 0 ? [...raw.slice(0, si), ...raw.slice(si + 2)] : raw;
   if (argv.length) {
     names = argv;
   } else {
     const db = new Database(path.join(process.cwd(), 'data', 'courses.db'), { readonly: true });
-    names = (db.prepare("SELECT name FROM courses WHERE state='MA' AND provider='fallback'").all() as { name: string }[]).map((r) => r.name);
+    names = (
+      db.prepare("SELECT name FROM courses WHERE state = ? AND provider='fallback'").all(state) as {
+        name: string;
+      }[]
+    ).map((r) => r.name);
   }
   const seenAlias = new Set<string>();
   for (const name of names) {

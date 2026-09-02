@@ -5,9 +5,12 @@ from golf courses onto a single map-free search page — filter by location,
 radius, date range, players, tee-off window, price, and 9/18 holes; sort by
 nearest, price, or best course.
 
-Phase 1 covers **Massachusetts**: 147 public courses, **106 on live-availability
-providers** (the rest appear with a booking link). Private / members-only clubs
-are deliberately excluded — every course shown is open to the public.
+Coverage is roster-complete for **Massachusetts** (246 courses, 169 on
+live-availability providers) and **New Hampshire** (89 courses, 38 live); the
+rest appear with a booking link. Both states are backed by an authoritative
+roster and a CI gate, so a course cannot silently go missing. Private /
+members-only clubs are deliberately excluded — every course shown is open to
+the public.
 
 ![search results](docs/results.png)
 
@@ -133,8 +136,74 @@ in YoGolf. To extend coverage:
 ForeUp schedules are seasonal: a course marked fallback with SCHEDULES=false
 can become bookable in-season — re-harvest periodically (scripts/foreup_harvest.ts).
 
-To grow beyond MA, drop new `data/seed/*.json` files for the target state; the
-zip dataset (`data/zips.csv`) is already national.
+### Onboarding a whole state
+
+The MA/NH pipeline is state-parameterized; a new state is a config entry plus a
+reviewed roster, not a forked script. Add it to `STATES` in `scripts/states.ts`
+(directory URL, state map URL, coordinate sanity box, which access types are
+required), then:
+
+```bash
+npx tsx scripts/build_authoritative.ts XX   # → data/seed/authoritative_xx.tsv (review + commit)
+npm run directory                           # → data/seed/directory_fallback_xx.json
+npm run seed && npm run audit               # audit exits 1 on any uncovered roster course
+```
+
+Step 1 is deliberately not part of `npm run build` — scraping is flaky, so the
+roster is a human-diffed artifact. Everything after it runs on every deploy.
+
+Two traps the shared code already handles, both of which silently lose courses:
+
+- **The directory network shares one slug namespace across states.** NH's
+  `wentworth-golf-club` is Tarpon Springs FL; `countryside-golf-club` is
+  Kaukauna WI. The state map page (`/maps/golfmap.cfm`) names each course's
+  canonical detail-page ref — a numeric id when its slug is taken — and every
+  parsed row must carry an in-state address.
+- **Course names repeat across state lines.** "Already covered" and "in catalog"
+  checks are scoped per state; a global name match made NH's Amherst Country
+  Club look covered by MA's Amherst Golf Club (and three more like it).
+
+Then run the provider sweep to upgrade fallbacks to live tee times:
+
+```bash
+npx tsx scripts/directory_sites.ts XX > data/seed/_sites_xx.ndjson   # real website + booking page per course
+npx tsx scripts/booking_sniff.ts XX                                  # load each in a browser, watch the network
+```
+
+`directory_sites.ts` follows the two redirect links every detail page carries
+(`link/{id}` → the course's own site, `teetimes/course/{id}` → its booking page),
+which beats guessing domains from the course name. `booking_sniff.ts` then loads
+those pages in headless chromium: most tee-sheet widgets are injected by JS or
+iframed, so a static scrape reports UNKNOWN for courses that plainly book online
+(Den Brae and Exeter CC both look like nothing in HTML and are TeeItUp). Feed the
+hits to the per-provider harvesters, then `probe.ts` every new record.
+
+Two rules that keep this honest:
+
+- **Only adopt a provider config derived from the course's own site.** Alias and
+  slug brute-forcing against a national provider finds same-named courses in
+  other states, and those APIs expose no address to disambiguate — a NH sweep of
+  TeeItUp aliases returned courses in AZ, MB, YT and IL.
+- **A listing is not a booking.** Chronogolf carries ~46 NH clubs with
+  `onlineBookingEnabled: false`; they resolve, harvest cleanly, and return zero
+  tee times forever. ForeUp accounts can answer `You are not logged in`. Always
+  `probe.ts` a new record and drop it if it comes back empty — a course showing
+  as live with no tee times is worse than one showing a booking link.
+
+Run the ForeUp id sweep too — it is the only discovery path that does not depend
+on finding the course's website, and it reports each account's own state:
+
+```bash
+npx tsx scripts/foreup_harvest.ts --scan 17500 23600 --state XX
+```
+
+For NH it found five courses nothing else did, including two the directory
+source does not list at all (Hidden Creek, Litchfield; Canterbury Woods,
+Canterbury) and two filed under a new owner's name (The Ridge = Pheasant Ridge;
+Birch Hill = Ridgewood). Match those back to the roster by address, not name,
+and keep the roster's spelling so the coverage gate still matches.
+
+The zip dataset (`data/zips.csv`) is already national.
 
 ## Honest limitations
 

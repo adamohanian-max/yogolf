@@ -79,16 +79,26 @@ export async function detect(website: string): Promise<{ provider: string | null
 }
 
 async function main() {
-  const args = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  const si = argv.indexOf('--state');
+  const state = (si >= 0 ? argv[si + 1] : 'MA').toUpperCase();
+  const args = si >= 0 ? [...argv.slice(0, si), ...argv.slice(si + 2)] : argv;
   if (args.length) {
     for (const url of args) console.log(url, '→', JSON.stringify(await detect(url)));
     return;
   }
   const db = new Database(path.join(process.cwd(), 'data', 'courses.db'), { readonly: true });
-  const rows = db.prepare("SELECT id, name, website FROM courses WHERE state='MA' AND provider='fallback' AND website IS NOT NULL AND website != ''").all() as { id: string; name: string; website: string }[];
+  const rows = db
+    .prepare(
+      "SELECT id, name, website FROM courses WHERE state = ? AND provider='fallback' AND website IS NOT NULL AND website != ''"
+    )
+    .all(state) as { id: string; name: string; website: string }[];
   for (const r of rows) {
     const { provider, via } = await detect(r.website);
     console.log(`${(provider ?? 'UNKNOWN').padEnd(12)} ${r.id.padEnd(38)} ${via}`);
   }
 }
-main();
+// detect() is imported by find_sites_detect.ts and directory_sites.ts; only run
+// the CLI when this file is the entry point, not on import.
+const invokedDirectly = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+if (invokedDirectly) main();

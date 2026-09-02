@@ -1,41 +1,55 @@
 /**
- * Build the authoritative roster of MA golf courses — the ground truth that the
- * coverage audit (scripts/audit_coverage.ts) reconciles the catalog against.
+ * Build the authoritative roster of a state's golf courses — the ground truth
+ * that the coverage audit (scripts/audit_coverage.ts) reconciles the catalog
+ * against.
  *
- *   npx tsx scripts/build_authoritative.ts
+ *   npx tsx scripts/build_authoritative.ts [STATE=MA]
  *
- * Primary source is the golfmassachusetts.com directory, which enumerates every
- * MA course with its town, coordinates, and Course Type (Public / Semi-Private /
- * Municipal / Private / Resort / Military). We also union in any name already in
- * data/seed/directory_ma.tsv or the built DB that the directory happens to miss,
- * so the roster is a superset, never a subset, of what we already ship.
+ * The source is that state's directory site (see scripts/states.ts), which
+ * enumerates every course with its town, coordinates, and Course Type (Public /
+ * Semi-Private / Municipal / Private / Resort / Military). MA and NH run the
+ * same CMS, so one parser serves both. We also union in any name already in the
+ * state's legacy name/town TSV or the built DB that the directory happens to
+ * miss, so the roster is a superset, never a subset, of what we already ship.
  *
- * Output: data/seed/authoritative_ma.tsv — a REVIEWED, checked-in artifact
- * (columns: name, town, access, lat, lng, source). Scraping is flaky, so this is
- * regenerated and diffed by a human, not fetched at build time. `access` is one
- * of public|semi|muni|private|military|resort; the audit requires every
- * public|semi|muni row to be covered or explicitly excluded.
+ * Output: data/seed/authoritative_<st>.tsv — a REVIEWED, checked-in artifact
+ * (columns: name, town, access, lat, lng, address, source). Scraping is flaky,
+ * so this is regenerated and diffed by a human, not fetched at build time.
+ * `access` is one of public|semi|muni|private|military|resort; the audit
+ * requires every row in the state's `required` set to be covered or excluded.
  */
 import fs from 'fs';
 import path from 'path';
 import https from 'https';
 import Database from 'better-sqlite3';
+import {
+  getState,
+  inBBox,
+  loadExclusions,
+  nameKey as key,
+  unescapeSiteText,
+  type Access,
+  type StateConfig,
+} from './states';
 
-const DIR = 'https://www.golfmassachusetts.com/golfcourses/';
+const state: StateConfig = getState(process.argv[2] ?? 'MA');
 const seedDir = path.join(process.cwd(), 'data', 'seed');
-const outPath = path.join(seedDir, 'authoritative_ma.tsv');
+const outPath = path.join(seedDir, state.rosterFile);
 
-// Known MA towns, used to reject slug collisions that resolve to another state
-// (e.g. a "Crosswinds" page that is actually Savannah, GA).
-const maTowns = new Set(
-  fs
-    .readFileSync(path.join(process.cwd(), 'data', 'ma_towns.tsv'), 'utf8')
-    .split('\n')
-    .map((l) => l.split('\t')[0]?.toLowerCase().trim())
-    .filter(Boolean)
+// Known towns, used to reject slug collisions that resolve to another state
+// (e.g. a "Crosswinds" page that is actually Savannah, GA). Only configured for
+// MA; states without a town file rely on the state token in the marker address.
+const knownTowns = new Set(
+  state.townsFile
+    ? fs
+        .readFileSync(path.join(process.cwd(), state.townsFile), 'utf8')
+        .split('\n')
+        .map((l) => l.split('\t')[0]?.toLowerCase().trim())
+        .filter(Boolean)
+    : []
 );
 
-// golfmassachusetts.com's TLS chain doesn't validate in Node; the data is public.
+// The directory sites' TLS chains don't validate in Node; the data is public.
 const agent = new https.Agent({ rejectUnauthorized: false });
 
 function fetchText(url: string): Promise<string> {
@@ -102,16 +116,6 @@ function slugVariants(name: string): string[] {
   return [...new Set(variants)];
 }
 
-/** Normalized key for cross-source dedup (mirrors scripts/build_directory_seed.ts slug). */
-function key(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/\b(golf|club|course|country|the|at|links|cc|gc|municipal|of)\b/g, '')
-    .replace(/[^a-z0-9]+/g, '')
-    .trim();
-}
-
-type Access = 'public' | 'semi' | 'muni' | 'private' | 'resort' | 'military';
 function classify(name: string, courseType: string): Access {
   const t = courseType.toLowerCase();
   if (/\bmunicipal\b/i.test(name)) return 'muni';
@@ -134,27 +138,99 @@ interface Row {
   source: string;
 }
 
-// The marker embedded in each detail page:
-//   "id","Name","Addr <br> City STATE ZIP","lat","lng","","Course Type"
-const MARKER = /"(\d+)","([^"]+)","([^"]*?)","(-?\d+\.\d+)","(-?\d+\.\d+)","[^"]*","([^"]*)"/;
+/**
+ * A CMS map marker. Detail pages carry one for the course itself:
+ *
+ *   MYMAP.placeMarker(
+ *       "721", "Amesbury\x20Golf\x20\x26\x20Country\x20Club",
+ *       "50\x20Monroe\x20St<br>Amesbury MA 01913",
+ *       42.856934, -70.909836, "", "Semi\x2DPrivate"
+ *   );
+ *
+ * …and the state map page carries one per course, where the coordinates are
+ * quoted and the sixth field is the course's canonical detail-page ref:
+ *
+ *   MYMAP.placeMarker(
+ *       "3583", "Countryside\x20Golf\x20Club",
+ *       "20\x20Country\x20Club\x20Ln <br/> Dunbarton NH 3045 <br/> 603\x2D774\x2D5031",
+ *       "43.017917", "\x2D71.528097", "../golfcourses/3583", "Public"
+ *   );
+ *
+ * One regex reads both: fields may span lines, coordinates may or may not be
+ * quoted, and every field may carry \xNN escapes (so capture raw, unescape after).
+ */
+const MARKER =
+  /MYMAP\.placeMarker\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"?([^",\s]*)"?\s*,\s*"?([^",\s]*)"?\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"/g;
+
+interface Marker {
+  id: string;
+  name: string;
+  address: string;
+  lat: string;
+  lng: string;
+  ref: string;
+  courseType: string;
+}
+
+function* markers(html: string): Generator<Marker> {
+  for (const m of html.matchAll(MARKER)) {
+    const [, id, name, address, lat, lng, ref, courseType] = m.map((x) =>
+      x === undefined ? x : unescapeSiteText(x)
+    );
+    yield { id, name: name.trim(), address, lat, lng, ref, courseType };
+  }
+}
+
+/**
+ * Address segments. Detail pages emit "<street><br><Town ST ZIP>"; the map page
+ * appends a phone segment, so never assume the town is the last one.
+ */
+const segments = (addr: string) => addr.split(/<br\s*\/?>/i).map((s) => s.replace(/\s+/g, ' ').trim());
+
+/** Zips beginning 0 sometimes lose the leading digit (01451 → "1451"). */
+const townRe = new RegExp(`^(.+?)\\s+${state.code}(?:\\s+\\d{4,5})?$`, 'i');
 
 function parseTown(addr: string): string {
   // "62 High Bank Rd <br> South Yarmouth MA 02664" → "South Yarmouth"
-  const after = addr.split(/<br\s*\/?>/i).pop() ?? addr;
-  // MA zips begin with 0; the source sometimes drops the leading zero (01451 →
-  // "1451"), so accept a 4- or 5-digit zip. Strip a trailing " MA <zip>" if
-  // present, otherwise fall back to whatever precedes a bare " MA".
-  const m = after.match(/^\s*(.+?)\s+MA(?:\s+\d{4,5})?\s*$/i);
-  return (m ? m[1] : after).replace(/\s+/g, ' ').trim();
+  for (const seg of segments(addr)) {
+    const m = seg.match(townRe);
+    if (m) return m[1].trim();
+  }
+  return segments(addr).pop() ?? '';
+}
+
+/**
+ * The directory is a national network sharing one slug namespace, so a state's
+ * dropdown name can resolve to another state's detail page — six NH names do
+ * (Countryside GC → Kaukauna WI, Manchester CC → Manchester CT, …). The marker
+ * address carries the real state, so require it to be ours.
+ */
+function addressInState(addr: string): boolean {
+  return segments(addr).some((seg) => townRe.test(seg));
 }
 
 function parseStreet(addr: string): string {
   // "62 High Bank Rd <br> South Yarmouth MA 02664" → "62 High Bank Rd"
-  const before = addr.split(/<br\s*\/?>/i)[0] ?? '';
-  return before.replace(/\s+/g, ' ').trim();
+  return segments(addr)[0] ?? '';
 }
 
 type Parsed = Omit<Row, 'source'>;
+
+function fromMarker(mk: Marker, fallbackName: string): Parsed {
+  // The source occasionally emits garbage coordinates (NH's Lochmere detail page
+  // returns 2.16,-84.20, in the Pacific). Blank them rather than shipping a
+  // course into the wrong hemisphere; build_directory_seed then geocodes from
+  // the town centroid, or warns loudly if it can't.
+  const good = inBBox(state.bbox, parseFloat(mk.lat), parseFloat(mk.lng));
+  return {
+    name: mk.name || fallbackName,
+    town: parseTown(mk.address),
+    access: classify(mk.name, mk.courseType),
+    lat: good ? mk.lat : '',
+    lng: good ? mk.lng : '',
+    address: parseStreet(mk.address),
+  };
+}
 
 /**
  * Pull a course off its detail page. Prefer the embedded map marker (has name,
@@ -168,35 +244,27 @@ function parseDetail(html: string, fallbackName: string): Parsed | null {
   // matches the course we asked for; otherwise treat the page as a miss so the
   // caller falls through to the next slug variant and, failing all, to failures.
   const want = key(fallbackName);
-  for (const m of html.matchAll(new RegExp(MARKER, 'g'))) {
-    // Marker carries a real "… MA <zip>" address, so trust its town verbatim
-    // (many valid courses sit in villages not in the town-centroid list).
-    const [, , markerName, addr, lat, lng, courseType] = m;
-    const name = markerName.replace(/&amp;/g, '&').trim();
-    if (key(name) !== want) continue;
-    return {
-      name: name || fallbackName,
-      town: parseTown(addr),
-      access: classify(name, courseType),
-      lat,
-      lng,
-      address: parseStreet(addr),
-    };
+  for (const mk of markers(html)) {
+    if (key(mk.name) !== want) continue;
+    if (!addressInState(mk.address)) continue; // another state's course on a colliding slug
+    return fromMarker(mk, fallbackName);
   }
-  // Stub page with no marker: "<title>Name - Golf in Town, Massachusetts</title>".
-  // These are riskier (a bad slug can resolve to another state's course whose
-  // page still says "Massachusetts"), so require the town to be a known MA town.
-  const title = html.match(/<title>(.+?)\s*-\s*Golf in\s*(.+?),\s*Massachusetts/i);
+  // Stub page with no marker: "<title>Name - Golf in Town, MA</title>" (the CMS
+  // emits both the abbreviation and the full state name). These are riskier — a
+  // bad slug can resolve to another state's course whose page still names our
+  // state — so where a town list exists, require a known town.
+  const stateAlt = state.titleStateNames.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const title = html.match(new RegExp(`<title>(.+?)\\s*-\\s*Golf in\\s*(.+?),\\s*(?:${stateAlt})\\b`, 'i'));
   if (!title) return null;
-  const name = title[1].replace(/&amp;/g, '&').trim();
-  const town = title[2].replace(/\s+/g, ' ').trim();
+  const name = unescapeSiteText(title[1]).trim();
+  const town = unescapeSiteText(title[2]).replace(/\s+/g, ' ').trim();
   if (key(name) !== want) return null; // wrong course served for this slug
-  if (!maTowns.has(town.toLowerCase())) return null;
+  if (knownTowns.size && !knownTowns.has(town.toLowerCase())) return null;
   const ct = html.match(/Course Type:\s*([^<]+)</i);
   return {
     name,
     town,
-    access: classify(name, ct ? ct[1].trim() : 'Public'),
+    access: classify(name, ct ? unescapeSiteText(ct[1]).trim() : 'Public'),
     lat: '',
     lng: '',
     address: '',
@@ -216,40 +284,76 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>): Prom
 }
 
 async function main() {
-  console.log('Fetching golfmassachusetts.com directory index…');
-  const index = await fetchText(DIR);
+  console.log(`Fetching ${state.sourceLabel} directory index (${state.code})…`);
+  const index = await fetchText(state.directoryUrl);
   const sel = index.match(/<select name="CourseName"[\s\S]*?<\/select>/);
   if (!sel) throw new Error('CourseName dropdown not found — site layout changed');
-  const names = [
-    ...sel[0].matchAll(/<option[^>]*value="([^"]*)"[^>]*>/g),
-  ]
-    .map((m) => m[1].replace(/&amp;/g, '&').trim())
+  const names = [...sel[0].matchAll(/<option[^>]*value="([^"]*)"[^>]*>/g)]
+    .map((m) => unescapeSiteText(m[1]).trim())
     .filter(Boolean);
   console.log(`  ${names.length} course names in directory`);
 
+  // The state map page names every course's canonical detail-page ref. Slug
+  // guessing alone silently loses any course whose slug is owned by another
+  // state in the network's shared namespace (NH's Wentworth, Countryside,
+  // Claremont, Concord, Maplewood and Ridgewood all are) — those refs are
+  // numeric ids no variant could guess. The markers also carry usable row data,
+  // used as a last resort when the detail page itself can't be parsed.
+  const mapRef = new Map<string, string>();
+  const mapRow = new Map<string, Marker>();
+  try {
+    for (const mk of markers(await fetchText(state.mapUrl))) {
+      if (!addressInState(mk.address)) continue;
+      const k = key(mk.name);
+      const ref = (mk.ref.split('/').filter(Boolean).pop() ?? '').trim();
+      if (ref) mapRef.set(k, ref);
+      mapRow.set(k, mk);
+    }
+    console.log(`  ${mapRow.size} courses on the state map page`);
+  } catch (e) {
+    console.warn(`  map page unavailable (${(e as Error).message}) — falling back to slug guessing only`);
+  }
+
+  // Union both name sources: the dropdown occasionally omits a course the map
+  // carries, and vice versa.
+  const candidates = [...names];
+  const seenNames = new Set(names.map(key));
+  for (const [k, mk] of mapRow) if (!seenNames.has(k)) candidates.push(mk.name);
+
   const rows = new Map<string, Row>();
   let ok = 0;
+  let fromMap = 0;
   const failed: string[] = [];
 
-  await pool(names, 8, async (name) => {
-    for (const slug of slugVariants(name)) {
+  await pool(candidates, 8, async (name) => {
+    const refs = [...new Set([mapRef.get(key(name)), ...slugVariants(name)].filter(Boolean) as string[])];
+    for (const ref of refs) {
       try {
-        const parsed = parseDetail(await fetchText(DIR + slug), name);
+        const parsed = parseDetail(await fetchText(state.directoryUrl + ref), name);
         if (parsed) {
-          rows.set(key(parsed.name), { ...parsed, source: 'golfmassachusetts' });
+          rows.set(key(parsed.name), { ...parsed, source: state.sourceLabel });
           ok++;
           return;
         }
       } catch {
-        // try next variant
+        // try next ref
       }
+    }
+    // Detail page unreachable or unparseable: the map marker carries the same
+    // fields, so keep the course rather than losing it to the failures file.
+    const mk = mapRow.get(key(name));
+    if (mk) {
+      rows.set(key(mk.name), { ...fromMarker(mk, name), source: `${state.sourceLabel}-map` });
+      fromMap++;
+      return;
     }
     failed.push(name);
   });
-  console.log(`  parsed ${ok} detail pages, ${failed.length} failed`);
+  console.log(`  parsed ${ok} detail pages, ${fromMap} from map markers, ${failed.length} failed`);
 
-  // Union: any name we already ship (directory_ma.tsv or the built DB) that the
-  // directory missed — added so the roster can never be a subset of the catalog.
+  // Union: any name we already ship (the state's legacy TSV or the built DB)
+  // that the directory missed — added so the roster can never be a subset of
+  // the catalog.
   const privateSet = loadPrivateSet();
   let unioned = 0;
   for (const { name, town, address } of localNames()) {
@@ -275,11 +379,8 @@ async function main() {
   // "Four Oaks Country Club" vanished: its slug is four-oaks-cc, which no variant
   // guessed, and the failed name was only logged, never tracked).
   const lost = failed.filter((n) => !rows.has(key(n))).sort((a, b) => a.localeCompare(b));
-  const failPath = path.join(seedDir, 'roster_failures.tsv');
-  fs.writeFileSync(
-    failPath,
-    'name\n' + lost.join('\n') + (lost.length ? '\n' : '')
-  );
+  const failPath = path.join(seedDir, state.failuresFile);
+  fs.writeFileSync(failPath, 'name\n' + lost.join('\n') + (lost.length ? '\n' : ''));
   console.log(`  ${lost.length} dropdown name(s) lost (no detail page) → ${path.relative(process.cwd(), failPath)}`);
 
   const sorted = [...rows.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -303,29 +404,30 @@ async function main() {
 }
 
 function loadPrivateSet(): Set<string> {
-  const p = path.join(seedDir, '_exclude_ma.json');
-  if (!fs.existsSync(p)) return new Set();
-  const cfg = JSON.parse(fs.readFileSync(p, 'utf8')) as { privateClubs?: string[] };
-  return new Set((cfg.privateClubs ?? []).map((n) => n.toLowerCase().trim()));
+  return new Set(loadExclusions(seedDir).privateClubs.map((n) => n.toLowerCase().trim()));
 }
 
 function localNames(): { name: string; town: string; address?: string }[] {
   const out: { name: string; town: string; address?: string }[] = [];
-  const tsv = path.join(seedDir, 'directory_ma.tsv');
-  if (fs.existsSync(tsv)) {
-    for (const line of fs.readFileSync(tsv, 'utf8').split('\n')) {
-      const [name, town] = line.split('\t');
-      if (name && town) out.push({ name: name.trim(), town: town.trim() });
+  if (state.localTsv) {
+    const tsv = path.join(seedDir, state.localTsv);
+    if (fs.existsSync(tsv)) {
+      for (const line of fs.readFileSync(tsv, 'utf8').split('\n')) {
+        const [name, town] = line.split('\t');
+        if (name && town) out.push({ name: name.trim(), town: town.trim() });
+      }
     }
   }
   const db = path.join(process.cwd(), 'data', 'courses.db');
   if (fs.existsSync(db)) {
     const conn = new Database(db, { readonly: true });
     try {
-      // MA only: this is the MA roster. Since the catalog expanded past MA, an
-      // unscoped SELECT unions every state's courses into authoritative_ma.tsv,
-      // ballooning it to a national list and breaking the MA coverage audit.
-      for (const r of conn.prepare("SELECT name, town, address FROM courses WHERE state='MA'").all() as {
+      // This state only: since the catalog expanded past MA, an unscoped SELECT
+      // unions every state's courses into the roster, ballooning it to a
+      // national list and breaking the coverage audit.
+      for (const r of conn
+        .prepare('SELECT name, town, address FROM courses WHERE state = ?')
+        .all(state.code) as {
         name: string;
         town: string;
         address: string | null;

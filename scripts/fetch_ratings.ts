@@ -60,7 +60,8 @@ const seedDir = path.join(process.cwd(), 'data', 'seed');
 // Cache lives outside the seed dir on purpose: seed.ts loads every file in
 // data/seed as course data, so a stray non-course JSON there crashes it.
 const cachePath = path.join(process.cwd(), 'data', '.ratings_cache.json');
-const outPath = path.join(seedDir, 'ratings_google_ma.json');
+const STATE = (argVal('--state') ?? 'MA').toUpperCase();
+const outPath = path.join(seedDir, `ratings_google_${STATE.toLowerCase()}.json`);
 
 // slug() must match scripts/seed.ts so our output keys line up with how the seed
 // looks overrides up. Keep in sync if that one changes.
@@ -228,10 +229,10 @@ async function main() {
     );
     process.exit(1);
   }
-  const courses = allCourses().filter((c) => c.state === 'MA');
+  const courses = allCourses().filter((c) => c.state === STATE);
   const targets = ONLY_MISSING ? courses.filter((c) => c.google_rating == null) : courses;
   console.log(
-    `${courses.length} MA courses; ${targets.length} to look up (${ONLY_MISSING ? 'missing-only' : 'all'})` +
+    `${courses.length} ${STATE} courses; ${targets.length} to look up (${ONLY_MISSING ? 'missing-only' : 'all'})` +
       (Number.isFinite(LIMIT) ? `, limit ${LIMIT}` : '')
   );
 

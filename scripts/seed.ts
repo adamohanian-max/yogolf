@@ -13,6 +13,7 @@ import path from 'path';
 import { getDb, upsertCourse } from '../lib/db';
 import { computeScore } from '../lib/score';
 import { sameCourse } from '../lib/dedupe';
+import { loadExclusions } from './states';
 import type { Course } from '../lib/types';
 
 type SeedCourse = Omit<Course, 'score'> & { list_bonuses?: number };
@@ -70,14 +71,10 @@ const files = fs.readdirSync(seedDir).filter((f) => f.endsWith('.json'));
 // Public-courses-only enforcement: junk/test/duplicate accounts and known
 // members-only clubs are dropped here regardless of which seed file they came
 // from. Semi-private courses that sell public tee times are kept.
-interface ExcludeConfig {
-  junkPatterns: string[];
-  duplicateIds: string[];
-  privateClubs: string[];
-}
-let exclude: ExcludeConfig = { junkPatterns: [], duplicateIds: [], privateClubs: [] };
-const excludePath = path.join(seedDir, '_exclude_ma.json');
-if (fs.existsSync(excludePath)) exclude = JSON.parse(fs.readFileSync(excludePath, 'utf8'));
+// Merged across every data/seed/_exclude_*.json: _exclude_ma.json is global
+// despite its name (see its own _comment), and per-state files add that state's
+// members-only clubs without touching the shared one.
+const exclude = loadExclusions(seedDir);
 const junkRe = exclude.junkPatterns.map((p) => new RegExp(p, 'i'));
 const privateSet = new Set(exclude.privateClubs.map((n) => n.toLowerCase().trim()));
 const duplicateIdSet = new Set(exclude.duplicateIds);

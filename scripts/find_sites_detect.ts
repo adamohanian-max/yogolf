@@ -54,10 +54,14 @@ async function resolves(domain: string): Promise<string | null> {
 }
 
 async function main() {
+  const si = process.argv.indexOf('--state');
+  const state = (si >= 0 ? process.argv[si + 1] : 'MA').toUpperCase();
   const db = new Database(path.join(process.cwd(), 'data', 'courses.db'), { readonly: true });
   const rows = db
-    .prepare("SELECT id, name FROM courses WHERE state='MA' AND provider='fallback' AND (website IS NULL OR website='') ORDER BY name")
-    .all() as { id: string; name: string }[];
+    .prepare(
+      "SELECT id, name FROM courses WHERE state = ? AND provider='fallback' AND (website IS NULL OR website='') ORDER BY name"
+    )
+    .all(state) as { id: string; name: string }[];
 
   for (const r of rows) {
     let site: string | null = null;
