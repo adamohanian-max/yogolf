@@ -5,12 +5,16 @@ from golf courses onto a single map-free search page — filter by location,
 radius, date range, players, tee-off window, price, and 9/18 holes; sort by
 nearest, price, or best course.
 
-Coverage is roster-complete for **Massachusetts** (246 courses, 169 on
-live-availability providers) and **New Hampshire** (89 courses, 38 live); the
-rest appear with a booking link. Both states are backed by an authoritative
-roster and a CI gate, so a course cannot silently go missing. Private /
-members-only clubs are deliberately excluded — every course shown is open to
-the public.
+Coverage is being taken national, state by state. A state is **onboarded** when
+it has a reviewed roster of every course in it, a generated booking-link record
+for each one, and a CI gate that fails the build if any of them goes missing —
+see `ONBOARDED` in `scripts/states.ts`. All 50 states are configured; the
+roster source has been verified to exist for every one of them.
+
+Courses in states not yet onboarded still appear, but only the ones earlier
+provider sweeps happened to find, so those states are incomplete by definition.
+Private / members-only clubs are deliberately excluded everywhere — every course
+shown is open to the public.
 
 ![search results](docs/results.png)
 
@@ -138,16 +142,25 @@ can become bookable in-season — re-harvest periodically (scripts/foreup_harves
 
 ### Onboarding a whole state
 
-The MA/NH pipeline is state-parameterized; a new state is a config entry plus a
-reviewed roster, not a forked script. Add it to `STATES` in `scripts/states.ts`
-(directory URL, state map URL, coordinate sanity box, which access types are
-required), then:
+All 50 states are already configured in `scripts/states.ts`. Onboarding one is:
 
 ```bash
-npx tsx scripts/build_authoritative.ts XX   # → data/seed/authoritative_xx.tsv (review + commit)
-npm run directory                           # → data/seed/directory_fallback_xx.json
-npm run seed && npm run audit               # audit exits 1 on any uncovered roster course
+npx tsx scripts/build_authoritative.ts XX   # → data/seed/authoritative_xx.tsv
+npx tsx scripts/audit_roster.ts XX          # pre-flight: bad coords, dupes, untriaged misses
+#   review the TSV, then add "XX" to ONBOARDED in scripts/states.ts
+npm run build:data                          # directory → seed → audit (exits 1 on a gap)
 ```
+
+The roster source is a national directory network, in two shapes. 42 states have
+their own domain (`cagolf.com`, `texasgolf.com`, `nygolf.com`, …) serving a
+CourseName dropdown plus a `/maps/golfmap.cfm` page that returns every course in
+one request, each with its canonical detail-page ref. The other eight — AZ, CO,
+FL, GA, HI, MT, NM, PA — have no site of their own and live on golftrips.com,
+which has neither; those enumerate by walking the city dropdown and POSTing each
+city to `results.cfm`. `build_authoritative.ts` picks the path from the config.
+
+Expect the source to be slow: illinoisgolf.com's map page measured 31.8s, and a
+big state is 700+ detail pages. Budget tens of minutes per state and let it run.
 
 Step 1 is deliberately not part of `npm run build` — scraping is flaky, so the
 roster is a human-diffed artifact. Everything after it runs on every deploy.
@@ -159,9 +172,14 @@ Two traps the shared code already handles, both of which silently lose courses:
   Kaukauna WI. The state map page (`/maps/golfmap.cfm`) names each course's
   canonical detail-page ref — a numeric id when its slug is taken — and every
   parsed row must carry an in-state address.
-- **Course names repeat across state lines.** "Already covered" and "in catalog"
-  checks are scoped per state; a global name match made NH's Amherst Country
-  Club look covered by MA's Amherst Golf Club (and three more like it).
+- **Course names repeat across state lines.** "Already covered", "in catalog"
+  and the seeder's duplicate-merge pass are all scoped per state; a global name
+  match made NH's Amherst Country Club look covered by MA's Amherst Golf Club
+  (and three more like it), and nationally every Springfield collides.
+- **A shared street address is not one course.** Multi-course facilities list
+  every course at the same address — Cog Hill No. 1–4, Whitefish Lake
+  North/South — so address equality alone deletes real courses (No. 4 is
+  Dubsdread). `lib/dedupe.ts` requires compatible names first.
 
 Then run the provider sweep to upgrade fallbacks to live tee times:
 
