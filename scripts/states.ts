@@ -177,7 +177,7 @@ export const STATES: Record<string, StateConfig> = Object.fromEntries(
 );
 
 /** States whose roster has been generated and reviewed — what the build gates on. */
-export const ONBOARDED: string[] = ['MA', 'NH'];
+export const ONBOARDED: string[] = ['MA', 'NH', 'RI'];
 
 export function getState(code: string): StateConfig {
   const cfg = STATES[code.toUpperCase()];

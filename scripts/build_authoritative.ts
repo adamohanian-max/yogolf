@@ -27,6 +27,7 @@ import {
   inBBox,
   loadExclusions,
   nameKey as key,
+  STATES,
   unescapeSiteText,
   type Access,
   type StateConfig,
@@ -52,9 +53,11 @@ const knownTowns = new Set(
 // The directory sites' TLS chains don't validate in Node; the data is public.
 const agent = new https.Agent({ rejectUnauthorized: false });
 
+const REQUEST_TIMEOUT_MS = 30_000;
+
 function fetchText(url: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    https
+    const r = https
       .get(url, { agent, headers: { 'User-Agent': 'yogolf-roster/1.0' } }, (res) => {
         if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
@@ -69,6 +72,9 @@ function fetchText(url: string): Promise<string> {
         res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
       })
       .on('error', reject);
+    // Without this a stalled connection holds its pool slot forever — across a
+    // 50-state scrape that quietly wedges the whole run.
+    r.setTimeout(REQUEST_TIMEOUT_MS, () => r.destroy(new Error(`timeout for ${url}`)));
   });
 }
 
@@ -96,6 +102,7 @@ function postForm(url: string, fields: Record<string, string>): Promise<string> 
       }
     );
     req.on('error', reject);
+    req.setTimeout(REQUEST_TIMEOUT_MS, () => req.destroy(new Error(`timeout for ${url}`)));
     req.write(body);
     req.end();
   });
@@ -328,10 +335,17 @@ async function main() {
     if (!citySel) throw new Error('CourseCity dropdown not found — site layout changed');
     const cities = [...citySel[0].matchAll(/<option value="([^"]+)">/g)].map((m) => unescapeSiteText(m[1]));
     console.log(`  ${cities.length} cities in ${state.code} city index`);
+    // The nav links every state's landing page, and those hrefs sit in the same
+    // /golfcourses/ namespace as courses — skip them.
+    const stateSlugs = new Set(
+      Object.values(STATES).map((s) => s.titleStateNames[0].toLowerCase().replace(/\s+/g, ''))
+    );
     await pool(cities, 4, async (city) => {
       try {
         const body = await postForm(`${state.directoryUrl}results.cfm`, { CourseCity: city });
-        for (const m of body.matchAll(/href="[^"]*?\/golfcourses\/([a-z0-9-]{5,})"/g)) cityRefs.add(m[1]);
+        for (const m of body.matchAll(/href="[^"]*?\/golfcourses\/([a-z0-9-]{5,})"/g)) {
+          if (!stateSlugs.has(m[1].replace(/-/g, ''))) cityRefs.add(m[1]);
+        }
       } catch {
         // a city that errors just contributes nothing
       }
@@ -383,6 +397,7 @@ async function main() {
   const rows = new Map<string, Row>();
   let ok = 0;
   let fromMap = 0;
+  let offState = 0;
   const failed: string[] = [];
 
   await pool(candidates, 8, async ({ name, ref: known }) => {
@@ -409,9 +424,21 @@ async function main() {
       fromMap++;
       return;
     }
+    // City-index refs come from an unscoped national search — results.cfm
+    // matches the city name in every state, so most of what it returns is some
+    // other state's course and parseDetail rightly rejects it. That is expected
+    // noise, not a missing course, so it must not land in the failures file the
+    // audit asks a human to triage.
+    if (known) {
+      offState++;
+      return;
+    }
     failed.push(name);
   });
-  console.log(`  parsed ${ok} detail pages, ${fromMap} from map markers, ${failed.length} failed`);
+  console.log(
+    `  parsed ${ok} detail pages, ${fromMap} from map markers, ${failed.length} failed` +
+      (offState ? `, ${offState} city-search refs from other states` : '')
+  );
 
   // Union: any name we already ship (the state's legacy TSV or the built DB)
   // that the directory missed — added so the roster can never be a subset of
