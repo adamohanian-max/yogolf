@@ -20,7 +20,7 @@ import path from 'path';
 import { allCourses } from '../lib/db';
 import type { Course } from '../lib/types';
 import { sameCourse } from '../lib/dedupe';
-import { getState, loadExclusions, type StateConfig } from './states';
+import { getState, loadExclusions, ONBOARDED, type StateConfig } from './states';
 
 function slug(s: string): string {
   return s
@@ -31,7 +31,7 @@ function slug(s: string): string {
 }
 
 const seedDir = path.join(process.cwd(), 'data', 'seed');
-const codes = (process.argv.slice(2).length ? process.argv.slice(2) : ['MA', 'NH']).map((c) =>
+const codes = (process.argv.slice(2).length ? process.argv.slice(2) : ONBOARDED).map((c) =>
   c.toUpperCase()
 );
 

@@ -72,6 +72,35 @@ function fetchText(url: string): Promise<string> {
   });
 }
 
+/** POST a form-encoded body — the city search on golftrips-hosted states. */
+function postForm(url: string, fields: Record<string, string>): Promise<string> {
+  const body = new URLSearchParams(fields).toString();
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        path: u.pathname + u.search,
+        method: 'POST',
+        agent,
+        headers: {
+          'User-Agent': 'yogolf-roster/1.0',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Length': Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      }
+    );
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
+
 /** Match the directory's own URL slugs, e.g. "Amesbury Golf & Country Club" → amesbury-golf-country-club. */
 function siteSlug(name: string): string {
   return name
@@ -237,7 +266,7 @@ function fromMarker(mk: Marker, fallbackName: string): Parsed {
  * address, coordinates, and Course Type); fall back to the page title +
  * "Course Type:" line for stub pages that carry no marker.
  */
-function parseDetail(html: string, fallbackName: string): Parsed | null {
+function parseDetail(html: string, fallbackName: string, trustRef = false): Parsed | null {
   // A bad slug 302-redirects to the directory index, whose first map marker is
   // some featured course. Trusting it would silently bind THIS course's slot to
   // an unrelated record (and never flag a failure). Require a marker whose name
@@ -245,7 +274,10 @@ function parseDetail(html: string, fallbackName: string): Parsed | null {
   // caller falls through to the next slug variant and, failing all, to failures.
   const want = key(fallbackName);
   for (const mk of markers(html)) {
-    if (key(mk.name) !== want) continue;
+    // trustRef: the ref came from the state's own city index, so the page IS
+    // this course — we only learn its name here and have nothing to match on.
+    // The in-state address check still guards against a wrong page.
+    if (!trustRef && key(mk.name) !== want) continue;
     if (!addressInState(mk.address)) continue; // another state's course on a colliding slug
     return fromMarker(mk, fallbackName);
   }
@@ -285,13 +317,37 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>): Prom
 
 async function main() {
   console.log(`Fetching ${state.sourceLabel} directory index (${state.code})…`);
-  const index = await fetchText(state.directoryUrl);
-  const sel = index.match(/<select name="CourseName"[\s\S]*?<\/select>/);
-  if (!sel) throw new Error('CourseName dropdown not found — site layout changed');
-  const names = [...sel[0].matchAll(/<option[^>]*value="([^"]*)"[^>]*>/g)]
-    .map((m) => unescapeSiteText(m[1]).trim())
-    .filter(Boolean);
-  console.log(`  ${names.length} course names in directory`);
+  // Eight states have no site of their own and live on golftrips.com, which
+  // serves neither the CourseName dropdown nor a map page. There, walk the
+  // CourseCity dropdown and POST each city to results.cfm to collect refs.
+  const names: string[] = [];
+  const cityRefs = new Set<string>();
+  if (state.cityIndexUrl) {
+    const idx = await fetchText(state.cityIndexUrl);
+    const citySel = idx.match(/<select name="CourseCity">[\s\S]*?<\/select>/);
+    if (!citySel) throw new Error('CourseCity dropdown not found — site layout changed');
+    const cities = [...citySel[0].matchAll(/<option value="([^"]+)">/g)].map((m) => unescapeSiteText(m[1]));
+    console.log(`  ${cities.length} cities in ${state.code} city index`);
+    await pool(cities, 4, async (city) => {
+      try {
+        const body = await postForm(`${state.directoryUrl}results.cfm`, { CourseCity: city });
+        for (const m of body.matchAll(/href="[^"]*?\/golfcourses\/([a-z0-9-]{5,})"/g)) cityRefs.add(m[1]);
+      } catch {
+        // a city that errors just contributes nothing
+      }
+    });
+    console.log(`  ${cityRefs.size} course refs from city search`);
+  } else {
+    const index = await fetchText(state.directoryUrl);
+    const sel = index.match(/<select name="CourseName"[\s\S]*?<\/select>/);
+    if (!sel) throw new Error('CourseName dropdown not found — site layout changed');
+    names.push(
+      ...[...sel[0].matchAll(/<option[^>]*value="([^"]*)"[^>]*>/g)]
+        .map((m) => unescapeSiteText(m[1]).trim())
+        .filter(Boolean)
+    );
+    console.log(`  ${names.length} course names in directory`);
+  }
 
   // The state map page names every course's canonical detail-page ref. Slug
   // guessing alone silently loses any course whose slug is owned by another
@@ -301,35 +357,41 @@ async function main() {
   // used as a last resort when the detail page itself can't be parsed.
   const mapRef = new Map<string, string>();
   const mapRow = new Map<string, Marker>();
-  try {
-    for (const mk of markers(await fetchText(state.mapUrl))) {
-      if (!addressInState(mk.address)) continue;
-      const k = key(mk.name);
-      const ref = (mk.ref.split('/').filter(Boolean).pop() ?? '').trim();
-      if (ref) mapRef.set(k, ref);
-      mapRow.set(k, mk);
+  if (state.mapUrl) {
+    try {
+      for (const mk of markers(await fetchText(state.mapUrl))) {
+        if (!addressInState(mk.address)) continue;
+        const k = key(mk.name);
+        const ref = (mk.ref.split('/').filter(Boolean).pop() ?? '').trim();
+        if (ref) mapRef.set(k, ref);
+        mapRow.set(k, mk);
+      }
+      console.log(`  ${mapRow.size} courses on the state map page`);
+    } catch (e) {
+      console.warn(`  map page unavailable (${(e as Error).message}) — falling back to slug guessing only`);
     }
-    console.log(`  ${mapRow.size} courses on the state map page`);
-  } catch (e) {
-    console.warn(`  map page unavailable (${(e as Error).message}) — falling back to slug guessing only`);
   }
 
   // Union both name sources: the dropdown occasionally omits a course the map
-  // carries, and vice versa.
-  const candidates = [...names];
+  // carries, and vice versa. City-index states have refs but no names yet — the
+  // name comes off the detail page.
+  const candidates: { name: string; ref?: string }[] = names.map((name) => ({ name }));
   const seenNames = new Set(names.map(key));
-  for (const [k, mk] of mapRow) if (!seenNames.has(k)) candidates.push(mk.name);
+  for (const [k, mk] of mapRow) if (!seenNames.has(k)) candidates.push({ name: mk.name });
+  for (const ref of cityRefs) candidates.push({ name: ref.replace(/-/g, ' '), ref });
 
   const rows = new Map<string, Row>();
   let ok = 0;
   let fromMap = 0;
   const failed: string[] = [];
 
-  await pool(candidates, 8, async (name) => {
-    const refs = [...new Set([mapRef.get(key(name)), ...slugVariants(name)].filter(Boolean) as string[])];
+  await pool(candidates, 8, async ({ name, ref: known }) => {
+    const refs = known
+      ? [known]
+      : [...new Set([mapRef.get(key(name)), ...slugVariants(name)].filter(Boolean) as string[])];
     for (const ref of refs) {
       try {
-        const parsed = parseDetail(await fetchText(state.directoryUrl + ref), name);
+        const parsed = parseDetail(await fetchText(state.directoryUrl + ref), name, Boolean(known));
         if (parsed) {
           rows.set(key(parsed.name), { ...parsed, source: state.sourceLabel });
           ok++;

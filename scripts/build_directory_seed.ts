@@ -17,7 +17,7 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { getState, inBBox, type StateConfig } from './states';
+import { getState, inBBox, ONBOARDED, type StateConfig } from './states';
 
 const seedDir = path.join(process.cwd(), 'data', 'seed');
 
@@ -32,7 +32,7 @@ function idSlug(s: string): string {
   return s.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-const codes = (process.argv.slice(2).length ? process.argv.slice(2) : ['MA', 'NH']).map((c) =>
+const codes = (process.argv.slice(2).length ? process.argv.slice(2) : ONBOARDED).map((c) =>
   c.toUpperCase()
 );
 const states = codes.map(getState);

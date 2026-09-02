@@ -74,6 +74,15 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>): Prom
 }
 
 async function main() {
+  if (!state.mapUrl) {
+    // The eight golftrips-hosted states (AZ, CO, FL, GA, HI, MT, NM, PA) have no
+    // map page to enumerate from. Their rosters come from the city index in
+    // build_authoritative.ts; per-course site harvesting isn't wired for them.
+    throw new Error(
+      `${state.code} has no map page (hosted on golftrips.com) — this script needs one. ` +
+        `Use the national provider sweeps for live coverage there.`
+    );
+  }
   const map = await req(state.mapUrl, true);
   const targets: { name: string; ref: string }[] = [];
   const seen = new Set<string>();
