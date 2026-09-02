@@ -67,19 +67,29 @@ function milesBetween(a: CourseLike, b: CourseLike): number {
  * name-containment rule from merging like-named courses across the state.
  */
 export function sameCourse(a: CourseLike, b: CourseLike): boolean {
-  const addrA = normAddress(a.address);
-  const addrB = normAddress(b.address);
-  if (addrA && addrB) return addrA === addrB; // real street addresses are authoritative
-
   // One name's distinctive words fully contain the other's, sharing the same
-  // root — "Merrimack" ⊆ "Merrimack Valley". A pure coordinate-proximity rule is
-  // deliberately NOT used: fallback courses without their own coordinates all
-  // inherit the same town centroid, so proximity would merge unrelated courses.
-  // The distance below is only a guard against merging like-named courses at
-  // opposite ends of a town — a real address match above already short-circuits.
+  // root — "Merrimack" ⊆ "Merrimack Valley".
+  //
+  // This is checked FIRST, and applies even when both records carry the same
+  // street address. A multi-course facility lists every course at one address:
+  // Cog Hill No. 1/2/3/4, Whitefish Lake North/South, Eagle Bend/Lake Ridge. On
+  // address alone those all collapse into one row, quietly deleting real
+  // bookable courses (Cog Hill No. 4 is Dubsdread). Their names are siblings,
+  // not subsets — {cog,hill,no,1} vs {cog,hill,no,2} — so this rejects them
+  // while still merging genuine restatements of one course.
   const ta = nameTokens(a.name);
   const tb = nameTokens(b.name);
   if (!isSubset(ta, tb) && !isSubset(tb, ta)) return false;
+
+  // With compatible names, a real street address is authoritative.
+  const addrA = normAddress(a.address);
+  const addrB = normAddress(b.address);
+  if (addrA && addrB) return addrA === addrB;
+
+  // Otherwise fall back to proximity. A pure coordinate rule is deliberately NOT
+  // used: fallback courses without their own coordinates all inherit the same
+  // town centroid, so proximity alone would merge unrelated courses. This is
+  // only a guard against merging like-named courses at opposite ends of a town.
   const dist = milesBetween(a, b);
   return dist < 3 || dist === Infinity; // Infinity ⇒ a centroid/no-coord record; town+name is the signal
 }
