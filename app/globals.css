@@ -141,8 +141,28 @@ input[type="date"].control::-webkit-calendar-picker-indicator {
 input[type="date"].control::-webkit-calendar-picker-indicator:hover { opacity: 0.9; }
 
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.locwrap { position: relative; }
 .locrow { display: flex; gap: 8px; }
 .locrow input { flex: 1; }
+
+/* Same component family as .catsuggest, but floated over the panel: the
+   location box sits above the other filters, so an inline list would shove
+   them down on every keystroke. */
+.locsuggest {
+  position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 20;
+  border: 1px solid var(--rule-2); border-radius: var(--radius-lg);
+  background: var(--paper); box-shadow: var(--shadow-card); overflow: hidden;
+}
+.locsuggest-item {
+  display: flex; align-items: baseline; gap: 8px; width: 100%;
+  padding: 10px 14px; border: 0; border-top: 1px solid var(--rule);
+  background: transparent; cursor: pointer; text-align: left;
+}
+.locsuggest-item:first-child { border-top: 0; }
+.locsuggest-item:hover,
+.locsuggest-item[data-hl="true"] { background: var(--paper-2); }
+.locsuggest-item .ls-name { font-size: 14px; font-weight: 600; color: var(--ink); }
+.locsuggest-item .ls-state { font-size: 13px; color: var(--ink-soft); }
 
 .iconbtn {
   height: 44px; padding: 0 14px;

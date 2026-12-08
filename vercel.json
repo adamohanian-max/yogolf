@@ -1,5 +1,11 @@
 {
   "functions": {
+    "app/api/geocode/route.ts": {
+      "includeFiles": "data/courses.db"
+    },
+    "app/api/places/route.ts": {
+      "includeFiles": "data/courses.db"
+    },
     "app/api/course/route.ts": {
       "includeFiles": "data/courses.db"
     },

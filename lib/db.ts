@@ -51,6 +51,23 @@ export function ensureSchema(d: Database.Database) {
     );
     CREATE INDEX IF NOT EXISTS idx_courses_state ON courses(state);
     CREATE INDEX IF NOT EXISTS idx_courses_latlng ON courses(lat, lng);
+
+    -- Every US place a golfer might search from, not just the towns that have a
+    -- course. Built from the Census Gazetteer by scripts/build_places.ts and
+    -- loaded by scripts/load_places.ts; see lib/places.ts for the query side.
+    CREATE TABLE IF NOT EXISTS places (
+      id      INTEGER PRIMARY KEY,
+      name    TEXT    NOT NULL,            -- display form: "Springfield"
+      state   TEXT    NOT NULL,            -- USPS code: "MA"
+      norm    TEXT    NOT NULL,            -- search key: "springfield"
+      lat     REAL    NOT NULL,
+      lng     REAL    NOT NULL,
+      kind    INTEGER NOT NULL,            -- 1 place, 2 town/MCD, 3 CDP
+      courses INTEGER NOT NULL DEFAULT 0,  -- courses within 25 mi, at seed time
+      zips    INTEGER NOT NULL DEFAULT 0   -- zip centroids within 10 mi
+    );
+    CREATE INDEX IF NOT EXISTS idx_places_norm ON places(norm);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_places_state_norm ON places(state, norm);
   `);
   // A B-tree can only range-scan its leading column, so idx_courses_latlng
   // narrows by latitude and then filters longitude row by row — a coast-to-coast
@@ -84,6 +101,23 @@ function hasGeoIndex(d: Database.Database): boolean {
     geoIndex = row.n > 0;
   }
   return geoIndex;
+}
+
+/**
+ * ensureSchema only runs under YOGOLF_DB_WRITABLE=1, so a checkout whose
+ * courses.db predates the places table would throw "no such table" on every
+ * geocode. Probe instead and let lib/geo.ts fall back to zip-only, the same
+ * posture hasGeoIndex takes for a build without R*Tree.
+ */
+let placesTable: boolean | null = null;
+export function hasPlaces(d: Database.Database): boolean {
+  if (placesTable === null) {
+    const row = d
+      .prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'places'")
+      .get() as { n: number };
+    placesTable = row.n > 0;
+  }
+  return placesTable;
 }
 
 interface CourseRow extends Omit<Course, 'provider_config' | 'other_ratings'> {

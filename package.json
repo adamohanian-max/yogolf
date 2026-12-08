@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "authoritative": "tsx scripts/build_authoritative.ts",
+    "places": "tsx scripts/build_places.ts",
     "directory": "tsx scripts/build_directory_seed.ts",
     "seed": "YOGOLF_DB_WRITABLE=1 tsx scripts/seed.ts",
     "ratings": "tsx scripts/fetch_ratings.ts",

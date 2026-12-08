@@ -14,15 +14,15 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { SPECS, ONBOARDED, inBBox, type BBox, type StateSpec } from '../lib/states';
+
+// The state table itself now lives in lib/states.ts so the runtime geocoder can
+// reach it too. Re-exported here because the pipeline scripts import it from
+// this module.
+export { SPECS, ONBOARDED, inBBox };
+export type { BBox, StateSpec };
 
 export type Access = 'public' | 'semi' | 'muni' | 'private' | 'resort' | 'military';
-
-export interface BBox {
-  minLat: number;
-  maxLat: number;
-  minLng: number;
-  maxLng: number;
-}
 
 export interface StateConfig {
   /** Two-letter uppercase code, as stored on Course.state. */
@@ -70,77 +70,6 @@ export interface StateConfig {
   localTsv?: string;
 }
 
-/**
- * The directory CMS is a national network. 42 states get their own domain
- * (verified by probing every state: each serves the same CourseName dropdown
- * and the same /maps/golfmap.cfm marker page). The other eight have no site of
- * their own and live on golftrips.com, which has neither — `domain: null` marks
- * those, and they enumerate via the city index instead.
- *
- * `bbox` is a coordinate sanity guard, not a precise border: the source
- * occasionally emits garbage lat/lng (NH's Lochmere came back in the Pacific),
- * and a slug collision can hand back another state's course entirely. Generous
- * is fine; the point is to catch the wildly wrong.
- */
-interface StateSpec {
-  name: string;
-  /** Own directory domain, or null when hosted on golftrips.com. */
-  domain: string | null;
-  bbox: BBox;
-}
-
-const SPECS: Record<string, StateSpec> = {
-  AL: { name: 'Alabama', domain: 'golfalabama.com', bbox: { minLat: 30.1, maxLat: 35.1, minLng: -88.6, maxLng: -84.8 } },
-  AK: { name: 'Alaska', domain: 'golfalaska.com', bbox: { minLat: 54.4, maxLat: 71.6, minLng: -170.0, maxLng: -129.0 } },
-  AZ: { name: 'Arizona', domain: null, bbox: { minLat: 31.2, maxLat: 37.1, minLng: -115.0, maxLng: -108.9 } },
-  AR: { name: 'Arkansas', domain: 'arkansasgolf.com', bbox: { minLat: 32.9, maxLat: 36.6, minLng: -94.7, maxLng: -89.5 } },
-  CA: { name: 'California', domain: 'cagolf.com', bbox: { minLat: 32.4, maxLat: 42.1, minLng: -124.6, maxLng: -114.0 } },
-  CO: { name: 'Colorado', domain: null, bbox: { minLat: 36.9, maxLat: 41.1, minLng: -109.2, maxLng: -101.9 } },
-  CT: { name: 'Connecticut', domain: 'connecticutgolf.com', bbox: { minLat: 40.9, maxLat: 42.2, minLng: -73.8, maxLng: -71.7 } },
-  DE: { name: 'Delaware', domain: 'golfdelaware.com', bbox: { minLat: 38.4, maxLat: 39.9, minLng: -75.9, maxLng: -74.9 } },
-  FL: { name: 'Florida', domain: null, bbox: { minLat: 24.4, maxLat: 31.1, minLng: -87.8, maxLng: -79.9 } },
-  GA: { name: 'Georgia', domain: null, bbox: { minLat: 30.3, maxLat: 35.1, minLng: -85.7, maxLng: -80.7 } },
-  HI: { name: 'Hawaii', domain: null, bbox: { minLat: 18.8, maxLat: 22.3, minLng: -160.4, maxLng: -154.7 } },
-  ID: { name: 'Idaho', domain: 'idahogolf.com', bbox: { minLat: 41.9, maxLat: 49.1, minLng: -117.35, maxLng: -110.9 } },
-  IL: { name: 'Illinois', domain: 'illinoisgolf.com', bbox: { minLat: 36.9, maxLat: 42.6, minLng: -91.6, maxLng: -86.9 } },
-  IN: { name: 'Indiana', domain: 'indianagolf.com', bbox: { minLat: 37.7, maxLat: 41.85, minLng: -88.2, maxLng: -84.7 } },
-  IA: { name: 'Iowa', domain: 'iowagolf.com', bbox: { minLat: 40.3, maxLat: 43.6, minLng: -96.75, maxLng: -90.0 } },
-  KS: { name: 'Kansas', domain: 'kansasgolf.com', bbox: { minLat: 36.9, maxLat: 40.1, minLng: -102.2, maxLng: -94.5 } },
-  KY: { name: 'Kentucky', domain: 'kentuckygolf.com', bbox: { minLat: 36.4, maxLat: 39.25, minLng: -89.7, maxLng: -81.9 } },
-  LA: { name: 'Louisiana', domain: 'louisianagolf.com', bbox: { minLat: 28.8, maxLat: 33.1, minLng: -94.15, maxLng: -88.7 } },
-  ME: { name: 'Maine', domain: 'mainegolf.com', bbox: { minLat: 42.9, maxLat: 47.6, minLng: -71.2, maxLng: -66.8 } },
-  MD: { name: 'Maryland', domain: 'marylandgolf.com', bbox: { minLat: 37.8, maxLat: 39.8, minLng: -79.6, maxLng: -74.9 } },
-  MA: { name: 'Massachusetts', domain: 'golfmassachusetts.com', bbox: { minLat: 41.1, maxLat: 43.0, minLng: -73.6, maxLng: -69.85 } },
-  MI: { name: 'Michigan', domain: 'golfmichigan.com', bbox: { minLat: 41.6, maxLat: 48.4, minLng: -90.6, maxLng: -82.0 } },
-  MN: { name: 'Minnesota', domain: 'minnesotagolf.com', bbox: { minLat: 43.4, maxLat: 49.5, minLng: -97.4, maxLng: -89.4 } },
-  MS: { name: 'Mississippi', domain: 'golfmississippi.com', bbox: { minLat: 30.1, maxLat: 35.1, minLng: -91.8, maxLng: -88.0 } },
-  MO: { name: 'Missouri', domain: 'golfmissouri.com', bbox: { minLat: 35.9, maxLat: 40.7, minLng: -95.9, maxLng: -89.0 } },
-  MT: { name: 'Montana', domain: null, bbox: { minLat: 44.3, maxLat: 49.1, minLng: -116.2, maxLng: -103.9 } },
-  NE: { name: 'Nebraska', domain: 'golfnebraska.com', bbox: { minLat: 39.9, maxLat: 43.1, minLng: -104.2, maxLng: -95.2 } },
-  NV: { name: 'Nevada', domain: 'golfnevada.com', bbox: { minLat: 34.9, maxLat: 42.1, minLng: -120.1, maxLng: -113.9 } },
-  NH: { name: 'New Hampshire', domain: 'newhampshiregolf.com', bbox: { minLat: 42.6, maxLat: 45.4, minLng: -72.65, maxLng: -70.6 } },
-  NJ: { name: 'New Jersey', domain: 'njgolf.com', bbox: { minLat: 38.8, maxLat: 41.4, minLng: -75.7, maxLng: -73.8 } },
-  NM: { name: 'New Mexico', domain: null, bbox: { minLat: 31.2, maxLat: 37.1, minLng: -109.2, maxLng: -102.9 } },
-  NY: { name: 'New York', domain: 'nygolf.com', bbox: { minLat: 40.4, maxLat: 45.1, minLng: -79.9, maxLng: -71.8 } },
-  NC: { name: 'North Carolina', domain: 'ncgolf.com', bbox: { minLat: 33.7, maxLat: 36.7, minLng: -84.4, maxLng: -75.3 } },
-  ND: { name: 'North Dakota', domain: 'northdakotagolf.com', bbox: { minLat: 45.8, maxLat: 49.1, minLng: -104.2, maxLng: -96.4 } },
-  OH: { name: 'Ohio', domain: 'ohiogolf.com', bbox: { minLat: 38.3, maxLat: 42.4, minLng: -85.0, maxLng: -80.4 } },
-  OK: { name: 'Oklahoma', domain: 'golfoklahoma.com', bbox: { minLat: 33.5, maxLat: 37.1, minLng: -103.1, maxLng: -94.3 } },
-  OR: { name: 'Oregon', domain: 'golforegon.com', bbox: { minLat: 41.9, maxLat: 46.4, minLng: -124.7, maxLng: -116.4 } },
-  PA: { name: 'Pennsylvania', domain: null, bbox: { minLat: 39.6, maxLat: 42.4, minLng: -80.6, maxLng: -74.6 } },
-  RI: { name: 'Rhode Island', domain: 'rhodeislandgolf.com', bbox: { minLat: 41.1, maxLat: 42.1, minLng: -71.95, maxLng: -71.0 } },
-  SC: { name: 'South Carolina', domain: 'scgolf.com', bbox: { minLat: 31.9, maxLat: 35.3, minLng: -83.45, maxLng: -78.4 } },
-  SD: { name: 'South Dakota', domain: 'southdakotagolf.com', bbox: { minLat: 42.4, maxLat: 46.0, minLng: -104.2, maxLng: -96.3 } },
-  TN: { name: 'Tennessee', domain: 'golftennessee.com', bbox: { minLat: 34.9, maxLat: 36.8, minLng: -90.4, maxLng: -81.5 } },
-  TX: { name: 'Texas', domain: 'texasgolf.com', bbox: { minLat: 25.7, maxLat: 36.6, minLng: -106.8, maxLng: -93.4 } },
-  UT: { name: 'Utah', domain: 'utahgolf.com', bbox: { minLat: 36.9, maxLat: 42.1, minLng: -114.2, maxLng: -108.9 } },
-  VT: { name: 'Vermont', domain: 'golfvermont.com', bbox: { minLat: 42.6, maxLat: 45.1, minLng: -73.5, maxLng: -71.4 } },
-  VA: { name: 'Virginia', domain: 'golfvirginia.com', bbox: { minLat: 36.4, maxLat: 39.6, minLng: -83.8, maxLng: -75.1 } },
-  WA: { name: 'Washington', domain: 'washingtongolf.com', bbox: { minLat: 45.4, maxLat: 49.1, minLng: -125.0, maxLng: -116.8 } },
-  WV: { name: 'West Virginia', domain: 'golfwestvirginia.com', bbox: { minLat: 37.1, maxLat: 40.7, minLng: -82.7, maxLng: -77.6 } },
-  WI: { name: 'Wisconsin', domain: 'golfwisconsin.com', bbox: { minLat: 42.4, maxLat: 47.4, minLng: -93.0, maxLng: -86.7 } },
-  WY: { name: 'Wyoming', domain: 'golfwyoming.com', bbox: { minLat: 40.9, maxLat: 45.1, minLng: -111.2, maxLng: -103.9 } },
-};
 
 const GOLFTRIPS = 'https://www.golftrips.com/golfcourses/';
 
@@ -176,25 +105,10 @@ export const STATES: Record<string, StateConfig> = Object.fromEntries(
   Object.entries(SPECS).map(([code, spec]) => [code, buildState(code, spec)])
 );
 
-/** States whose roster has been generated and reviewed — what the build gates on. */
-export const ONBOARDED: string[] = ['MA', 'NH', 'RI', 'IL', 'MT'];
-
 export function getState(code: string): StateConfig {
   const cfg = STATES[code.toUpperCase()];
   if (!cfg) throw new Error(`unknown state "${code}" — add it to scripts/states.ts (have: ${Object.keys(STATES).join(', ')})`);
   return cfg;
-}
-
-/** True when (lat,lng) is inside the state's sanity box. */
-export function inBBox(b: BBox, lat: number, lng: number): boolean {
-  return (
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    lat >= b.minLat &&
-    lat <= b.maxLat &&
-    lng >= b.minLng &&
-    lng <= b.maxLng
-  );
 }
 
 const NAMED_ENTITIES: Record<string, string> = {

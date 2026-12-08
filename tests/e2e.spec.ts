@@ -10,7 +10,7 @@ function nextSaturday(): string {
 
 async function search(page: import('@playwright/test').Page, opts: { zip: string; radius?: string }) {
   await page.goto('/');
-  await page.fill('#zip', opts.zip);
+  await page.fill('#location', opts.zip);
   if (opts.radius) await page.selectOption('#radius', opts.radius);
   await page.fill('input[aria-label="Date"]', DATE);
   await page.click('.searchbtn');
@@ -19,15 +19,65 @@ async function search(page: import('@playwright/test').Page, opts: { zip: string
 test('landing page renders the search form', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.wordmark')).toContainText('YoGolf');
-  await expect(page.locator('#zip')).toBeVisible();
+  await expect(page.locator('#location')).toBeVisible();
   await expect(page.locator('.searchbtn')).toBeEnabled();
 });
 
-test('invalid zip shows an inline error and does not search', async ({ page }) => {
+test('an unrecognizable location shows an inline error and does not search', async ({ page }) => {
   await page.goto('/');
-  await page.fill('#zip', '123');
+  await page.fill('#location', 'zzzzqqqq');
   await page.click('.searchbtn');
-  await expect(page.locator('.panel-err')).toContainText('5-digit zip');
+  await expect(page.locator('.panel-err')).toContainText(/couldn't find/i);
+  await expect(page.locator('.teebox')).toHaveCount(0);
+});
+
+test('a town name resolves through the typeahead', async ({ page }) => {
+  await page.goto('/');
+  await page.fill('#location', 'Newton');
+  const option = page.locator('.locsuggest-item', { hasText: 'Newton' }).first();
+  await expect(option).toBeVisible({ timeout: 10_000 });
+  await option.click();
+  await expect(page.locator('#location')).toHaveValue(/Newton, /);
+  await page.fill('input[aria-label="Date"]', DATE);
+  await page.click('.searchbtn');
+  await expect(page.locator('.card').first()).toBeVisible({ timeout: 30_000 });
+});
+
+test('a typed "City, ST" searches without touching the dropdown', async ({ page }) => {
+  await search(page, { zip: 'Concord, NH', radius: '40' });
+  await expect(page.locator('.card').first()).toBeVisible({ timeout: 30_000 });
+});
+
+test('a street address falls back to its town', async ({ page }) => {
+  await search(page, { zip: '1 City Hall Sq, Boston, MA', radius: '25' });
+  await expect(page.locator('.card').first()).toBeVisible({ timeout: 30_000 });
+});
+
+test('an ambiguous town name asks instead of guessing', async ({ page }) => {
+  await page.goto('/');
+  await page.fill('#location', 'Springfield');
+  await page.click('.searchbtn');
+  await expect(page.locator('.panel-err')).toContainText(/which one/i);
+  const opts = page.locator('.locsuggest-item');
+  expect(await opts.count()).toBeGreaterThan(1);
+  await expect(page.locator('.locsuggest')).toContainText('MA');
+});
+
+test('geocode API: zip contract is unchanged, and free text resolves', async ({ request }) => {
+  const zip = await request.get('/api/geocode?zip=02134');
+  expect(zip.ok()).toBeTruthy();
+  expect(await zip.json()).toEqual({ lat: 42.3535, lng: -71.1329 });
+
+  const town = await request.get('/api/geocode?q=' + encodeURIComponent('Natick, MA'));
+  const resolved = (await town.json()).resolved;
+  expect(resolved.label).toBe('Natick, MA');
+  expect(Math.abs(resolved.lat - 42.2848)).toBeLessThan(0.1);
+
+  const many = await request.get('/api/geocode?q=Springfield');
+  expect((await many.json()).candidates.length).toBeGreaterThan(1);
+
+  const none = await request.get('/api/geocode?q=zzzzqqqq');
+  expect(none.status()).toBe(404);
 });
 
 test('Boston search returns courses with live tee-time chips and real prices', async ({ page }) => {
@@ -78,7 +128,7 @@ test('fastest-drive sort shows drive times in non-decreasing order', async ({ pa
 
 test('players filter constrains open spots', async ({ page }) => {
   await page.goto('/');
-  await page.fill('#zip', '02134');
+  await page.fill('#location', '02134');
   await page.selectOption('#radius', '40');
   await page.getByRole('group', { name: 'Number of players' }).getByRole('button', { name: '4' }).click();
   await page.fill('input[aria-label="Date"]', DATE);
@@ -94,7 +144,7 @@ test('players filter constrains open spots', async ({ page }) => {
 test('a far-offshore point yields no courses in range', async ({ page }) => {
   await page.goto('/');
   // Geocode a real zip but tiny radius in the ocean-adjacent Nantucket far end
-  await page.fill('#zip', '02134');
+  await page.fill('#location', '02134');
   await page.selectOption('#radius', '5');
   await page.fill('input[aria-label="Date"]', DATE);
   await page.click('.searchbtn');

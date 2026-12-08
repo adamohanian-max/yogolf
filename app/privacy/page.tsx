@@ -24,9 +24,11 @@ export default function PrivacyPage() {
 
         <h2 style={{ fontSize: 16, marginTop: 20 }}>Location &amp; search</h2>
         <p>
-          If you enter a zip code or use your device&apos;s location, that coordinate is
-          sent to our server to find nearby courses and is used only to serve that
-          search. We don&apos;t store search history tied to you.
+          If you enter a town, address, or zip code, or use your device&apos;s location,
+          that location is sent to our server to find nearby courses and is used only
+          to serve that search. Place names are matched against a list that ships with
+          the site, so nothing you type is sent to any outside geocoding service. We
+          don&apos;t store search history tied to you.
         </p>
 
         <h2 style={{ fontSize: 16, marginTop: 20 }}>Analytics</h2>

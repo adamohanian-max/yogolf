@@ -26,6 +26,15 @@ interface StreamMeta {
   total: number;
 }
 
+/** One row of the Location typeahead — the shape /api/places returns. */
+interface PlaceSuggestion {
+  name: string;
+  state: string;
+  lat: number;
+  lng: number;
+  label: string;
+}
+
 function todayStr(offset = 0): string {
   const d = new Date(Date.now() + offset * 86400_000);
   const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
@@ -64,8 +73,14 @@ for (let h = 5; h <= 20; h++) {
 }
 
 export default function Home() {
-  const [zip, setZip] = useState('');
+  const [location, setLocation] = useState('');
   const [useGeo, setUseGeo] = useState(false);
+  // A place the user picked from the dropdown: searching it needs no lookup at
+  // all, and it is what makes an ambiguous name unambiguous.
+  const [pickedPlace, setPickedPlace] = useState<PlaceSuggestion | null>(null);
+  const [suggests, setSuggests] = useState<PlaceSuggestion[]>([]);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestIx, setSuggestIx] = useState(-1);
   const [radius, setRadius] = useState('25');
   const [players, setPlayers] = useState(2);
   const [holes, setHoles] = useState<Holes>('both');
@@ -88,6 +103,42 @@ export default function Home() {
   const [catalog, setCatalog] = useState<CatalogCourse[]>([]);
   const [origin, setOrigin] = useState<{ lat: number; lng: number } | null>(null);
   const [picked, setPicked] = useState<CatalogCourse[]>([]);
+
+  // Location typeahead, same 180ms debounce as the course lookup below. Skipped
+  // for anything numeric — a zip needs no suggestions — and for a query the
+  // user already picked, so choosing a row doesn't immediately re-open the list.
+  useEffect(() => {
+    const term = location.trim();
+    let live = true;
+    const t = setTimeout(() => {
+      if (useGeo || term.length < 2 || /^\d+$/.test(term) || term === pickedPlace?.label) {
+        setSuggests([]);
+        return;
+      }
+      fetch(`/api/places?q=${encodeURIComponent(term)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!live || !d?.places) return;
+          setSuggests(d.places);
+          setSuggestIx(-1);
+          if (d.places.length) setSuggestOpen(true);
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [location, useGeo, pickedPlace]);
+
+  const choosePlace = useCallback((p: PlaceSuggestion) => {
+    setPickedPlace(p);
+    setLocation(p.label);
+    setSuggests([]);
+    setSuggestOpen(false);
+    setSuggestIx(-1);
+    setError(null);
+  }, []);
 
   // Server-side course lookup, debounced. Previously this pulled the entire
   // public catalog on mount and filtered in the browser, which does not scale
@@ -115,30 +166,68 @@ export default function Home() {
     setError(null);
 
     let lat: number, lng: number;
-    try {
-      if (useGeo) {
+    if (useGeo) {
+      if (!navigator.geolocation) {
+        setError('This browser has no location support. Enter a town or zip code instead.');
+        return;
+      }
+      try {
         const pos = await new Promise<GeolocationPosition>((res, rej) =>
           navigator.geolocation.getCurrentPosition(res, rej, { timeout: 8000 })
         );
         lat = pos.coords.latitude;
         lng = pos.coords.longitude;
-      } else {
-        if (!/^\d{5}$/.test(zip.trim())) {
-          setError('Enter a 5-digit zip code, or use your location.');
-          return;
-        }
-        const r = await fetch(`/api/geocode?zip=${zip.trim()}`);
-        if (!r.ok) {
-          setError((await r.json()).error ?? 'Could not find that zip code.');
-          return;
-        }
-        const loc = await r.json();
-        lat = loc.lat;
-        lng = loc.lng;
+      } catch (e) {
+        // One catch used to cover a denied permission, a timeout and a failed
+        // fetch alike, so the message was wrong more often than right.
+        const denied = (e as GeolocationPositionError)?.code === 1;
+        setError(
+          denied
+            ? 'Location permission is off. Enter a town or zip code instead.'
+            : "Couldn't get your location. Enter a town or zip code instead."
+        );
+        return;
       }
-    } catch {
-      setError('Location unavailable. Enter a zip code instead.');
-      return;
+    } else {
+      const term = location.trim();
+      if (!term) {
+        setError('Enter a town, city, address, or zip code — or use your location.');
+        return;
+      }
+      // A row picked from the dropdown already carries its coordinates.
+      if (pickedPlace && term === pickedPlace.label) {
+        lat = pickedPlace.lat;
+        lng = pickedPlace.lng;
+      } else {
+        let data: { resolved?: { lat: number; lng: number; label: string }; candidates?: PlaceSuggestion[]; error?: string };
+        try {
+          const r = await fetch(`/api/geocode?q=${encodeURIComponent(term)}`);
+          data = await r.json();
+          if (!r.ok) {
+            setError(data.error ?? "We couldn't find that place.");
+            return;
+          }
+        } catch {
+          setError("Couldn't reach the location lookup. Try again.");
+          return;
+        }
+        if (data.candidates?.length) {
+          // Several real places share the name — ask rather than guess.
+          setSuggests(data.candidates);
+          setSuggestOpen(true);
+          setSuggestIx(-1);
+          setError('Which one did you mean?');
+          return;
+        }
+        if (!data.resolved) {
+          setError("We couldn't find that place. Try a town and state, or a zip code.");
+          return;
+        }
+        lat = data.resolved.lat;
+        lng = data.resolved.lng;
+        setLocation(data.resolved.label);
+      }
+      setSuggestOpen(false);
     }
 
     setOrigin({ lat, lng });
@@ -218,7 +307,7 @@ export default function Home() {
         setPhase('idle');
       }
     }
-  }, [zip, useGeo, radius, players, holes, ride, dateFrom, dateTo, timeStart, timeEnd, maxPrice, sort]);
+  }, [location, pickedPlace, useGeo, radius, players, holes, ride, dateFrom, dateTo, timeStart, timeEnd, maxPrice, sort]);
 
   const sorted = useMemo(() => {
     const withTimes = results.filter((r) => r.slots.length > 0);
@@ -303,27 +392,75 @@ export default function Home() {
           <p className="sub">Live availability from courses near you.</p>
 
           <div className="field">
-            <label htmlFor="zip">Location</label>
-            <div className="locrow">
-              <input
-                id="zip"
-                className="control"
-                placeholder="Zip code"
-                inputMode="numeric"
-                value={zip}
-                disabled={useGeo}
-                onChange={(e) => setZip(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && runSearch()}
-              />
-              <button
-                type="button"
-                className="iconbtn"
-                data-active={useGeo}
-                onClick={() => setUseGeo((v) => !v)}
-                title="Use my location"
-              >
-                {useGeo ? '● My location' : '◎ Near me'}
-              </button>
+            <label htmlFor="location">Location</label>
+            <div className="locwrap">
+              <div className="locrow">
+                <input
+                  id="location"
+                  className="control"
+                  placeholder="Address, city, town, or zip"
+                  autoComplete="off"
+                  role="combobox"
+                  aria-expanded={suggestOpen && suggests.length > 0}
+                  aria-controls="locsuggest"
+                  aria-activedescendant={suggestIx >= 0 ? `locsuggest-${suggestIx}` : undefined}
+                  value={location}
+                  disabled={useGeo}
+                  onChange={(e) => {
+                    setLocation(e.target.value);
+                    setPickedPlace(null);
+                  }}
+                  onBlur={() => setSuggestOpen(false)}
+                  onKeyDown={(e) => {
+                    const open = suggestOpen && suggests.length > 0;
+                    if (e.key === 'ArrowDown' && open) {
+                      e.preventDefault();
+                      setSuggestIx((i) => (i + 1) % suggests.length);
+                    } else if (e.key === 'ArrowUp' && open) {
+                      e.preventDefault();
+                      setSuggestIx((i) => (i <= 0 ? suggests.length - 1 : i - 1));
+                    } else if (e.key === 'Escape') {
+                      setSuggestOpen(false);
+                    } else if (e.key === 'Enter') {
+                      if (open && suggestIx >= 0) choosePlace(suggests[suggestIx]);
+                      else runSearch();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="iconbtn"
+                  data-active={useGeo}
+                  onClick={() => setUseGeo((v) => !v)}
+                  title="Use my location"
+                >
+                  {useGeo ? '● My location' : '◎ Near me'}
+                </button>
+              </div>
+              {suggestOpen && suggests.length > 0 && (
+                <div className="locsuggest" id="locsuggest" role="listbox">
+                  {suggests.map((p, i) => (
+                    <button
+                      key={`${p.state}-${p.name}`}
+                      id={`locsuggest-${i}`}
+                      type="button"
+                      role="option"
+                      aria-selected={i === suggestIx}
+                      data-hl={i === suggestIx}
+                      className="locsuggest-item"
+                      // mousedown, not click: the input's blur would close the
+                      // list first and the click would never land.
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        choosePlace(p);
+                      }}
+                    >
+                      <span className="ls-name">{p.name}</span>
+                      <span className="ls-state">{p.state}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

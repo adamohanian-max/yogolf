@@ -14,6 +14,7 @@ import { getDb, upsertCourse, reindexGeo } from '../lib/db';
 import { computeScore } from '../lib/score';
 import { sameCourse } from '../lib/dedupe';
 import { loadExclusions } from './states';
+import { loadPlaces } from './load_places';
 import type { Course } from '../lib/types';
 
 type SeedCourse = Omit<Course, 'score'> & { list_bonuses?: number };
@@ -201,8 +202,15 @@ for (const rec of records) {
 });
 writeAll(deduped);
 reindexGeo(getDb());
+// After the courses land: the per-place course counts that rank an ambiguous
+// name ("Springfield") are computed from them.
+const places = loadPlaces(getDb());
 
 console.log(
   `Seeded ${count} courses (${enriched} rating-enriched, ${excludedCount} excluded as private/junk/dup, ` +
     `${mergedCount} duplicates merged) from ${files.length} files → data/courses.db`
+);
+console.log(
+  `Loaded ${places.rows} places (${places.fromCourses} from course towns the Census does not name, ` +
+    `${places.withCourses} with a course within 25 mi)`
 );
