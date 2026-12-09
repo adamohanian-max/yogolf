@@ -85,8 +85,6 @@ export async function GET(req: NextRequest) {
     liveEntries.map((e) => ({ id: e.course.id, lat: e.course.lat, lng: e.course.lng }))
   );
 
-  const mockFail = req.nextUrl.searchParams.get('mockMode') === 'fail';
-
   const stream = new ReadableStream({
     async start(controller) {
       const write = (obj: unknown) =>
@@ -104,7 +102,7 @@ export async function GET(req: NextRequest) {
       // exactly the results users are waiting on. Drive times follow as a patch.
       await Promise.all(
         liveEntries.map(async (entry) => {
-          write({ type: 'course', result: await resolveCourse(entry, criteria, { mockFail }) });
+          write({ type: 'course', result: await resolveCourse(entry, criteria) });
         })
       );
 

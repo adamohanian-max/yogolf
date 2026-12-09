@@ -4,16 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CourseResult, Ride, TeeTimeSlot } from '@/lib/types';
 import { effectivePrice, representativePrice } from '@/lib/types';
 
-/**
- * Demo control: `?mockMode=fail` on the page URL is forwarded to search and
- * course lookups, which then simulate every booking site failing.
- */
-function withDemoParams(path: string): string {
-  if (typeof window === 'undefined') return path;
-  const mode = new URLSearchParams(window.location.search).get('mockMode');
-  return mode === 'fail' ? `${path}&mockMode=fail` : path;
-}
-
 // 'best' (score sort) is dormant pending the scoring rework — see lib/score.ts.
 type Sort = 'nearest' | 'drive' | 'price_asc' | 'price_desc';
 type Holes = 'both' | '9' | '18';
@@ -267,7 +257,7 @@ export default function Home() {
     if (maxPrice) params.set('maxPrice', maxPrice);
 
     try {
-      const res = await fetch(withDemoParams(`/api/search?${params}`), { signal: controller.signal });
+      const res = await fetch(`/api/search?${params}`, { signal: controller.signal });
       if (!res.ok || !res.body) {
         setError('Search failed. Try again.');
         setPhase('idle');
@@ -877,7 +867,7 @@ function CatalogCard({
 
   useEffect(() => {
     let live = true;
-    fetch(withDemoParams(`/api/course?id=${encodeURIComponent(course.id)}&${params}`))
+    fetch(`/api/course?id=${encodeURIComponent(course.id)}&${params}`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((d) => {
         if (!live) return;

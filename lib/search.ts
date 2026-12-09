@@ -57,24 +57,12 @@ function providerGate(provider: string): Semaphore {
   return g;
 }
 
-/**
- * Demo control: `?mockMode=fail` on the page simulates every booking site
- * failing, so the class demo can show what this version does in an outage
- * (the same switch exists on the AWS version). Like the AWS demo it skips the
- * cache and calls a provider that errors; nothing is cached.
- */
-export interface ResolveOptions {
-  mockFail?: boolean;
-}
-
 async function fetchCourseDate(
   course: Course,
   date: string,
   players: number,
-  holes: 9 | 18 | 0,
-  opts: ResolveOptions = {}
+  holes: 9 | 18 | 0
 ): Promise<AdapterResult> {
-  if (opts.mockFail) throw new Error('simulated provider outage (mockMode=fail)');
   const key = `tt:${course.id}:${date}:${players}:${holes}`;
   const hit = cacheGet<AdapterResult>(key);
   if (hit !== undefined) return hit;
@@ -153,8 +141,7 @@ export function listCourse(entry: { course: Course; distanceMiles: number }): Co
 /** Fetch one course across all requested dates, merge + filter slots. */
 export async function resolveCourse(
   entry: { course: Course; distanceMiles: number },
-  c: SearchCriteria,
-  opts: ResolveOptions = {}
+  c: SearchCriteria
 ): Promise<CourseResult> {
   const { course } = entry;
   const base = courseBase(entry);
@@ -165,7 +152,7 @@ export async function resolveCourse(
 
   try {
     const results = await Promise.all(
-      c.dates.map((d) => fetchCourseDate(course, d, c.players, c.holes, opts))
+      c.dates.map((d) => fetchCourseDate(course, d, c.players, c.holes))
     );
     const slots: TeeTimeSlot[] = [];
     let sawLive = false;
