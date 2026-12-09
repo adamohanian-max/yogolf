@@ -66,7 +66,9 @@ export async function GET(req: NextRequest) {
     sort: 'nearest',
   };
 
-  const result = await resolveCourse({ course, distanceMiles }, criteria);
+  const result = await resolveCourse({ course, distanceMiles }, criteria, {
+    mockFail: q.get('mockMode') === 'fail',
+  });
   return json({ result }, 200);
 }
 
